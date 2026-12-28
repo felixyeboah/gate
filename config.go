@@ -1,0 +1,142 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/BurntSushi/toml"
+)
+
+const configFile = "gate.toml"
+
+type config struct {
+	Base     string            `toml:"base"`
+	Setup    command           `toml:"setup"`
+	Services services          `toml:"services"`
+	Env      map[string]string `toml:"env"`
+	Checks   map[string]check  `toml:"checks"`
+	Merge    merge             `toml:"merge"`
+}
+
+type command struct {
+	Run     string   `toml:"run"`
+	Timeout duration `toml:"timeout"`
+}
+
+type services struct {
+	Postgres string `toml:"postgres"`
+}
+
+type check struct {
+	Run     string   `toml:"run"`
+	Files   string   `toml:"files"`
+	Shards  int      `toml:"shards"`
+	Timeout duration `toml:"timeout"`
+}
+
+type merge struct {
+	Method string `toml:"method"`
+}
+
+type duration time.Duration
+
+func (d *duration) UnmarshalText(text []byte) error {
+	v, err := time.ParseDuration(string(text))
+	if err == nil && v <= 0 {
+		err = errors.New("must be more than zero")
+	}
+	*d = duration(v)
+	return err
+}
+
+const defaultTimeout = duration(20 * time.Minute)
+
+var (
+	checkName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	pgVersion = regexp.MustCompile(`^[0-9]+$`)
+)
+
+func loadConfig(path string) (config, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return config{}, fmt.Errorf("no %s in the commit being tested", configFile)
+	}
+	if err != nil {
+		return config{}, err
+	}
+	return parseConfig(string(data))
+}
+
+// parseConfig is strict: a misspelled key could otherwise drop a check without anyone noticing.
+func parseConfig(text string) (config, error) {
+	var c config
+	fail := func(format string, args ...any) (config, error) {
+		return config{}, fmt.Errorf("%s: %s", configFile, fmt.Sprintf(format, args...))
+	}
+	meta, err := toml.Decode(text, &c)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		return fail("unknown key %q", unknown[0].String())
+	}
+	if len(c.Checks) == 0 {
+		return fail("no [checks.<name>]")
+	}
+	if c.Services.Postgres != "" && !pgVersion.MatchString(c.Services.Postgres) {
+		return fail("services.postgres must be a major version, such as \"16\"")
+	}
+	switch c.Merge.Method {
+	case "":
+		c.Merge.Method = "merge"
+	case "merge", "squash", "rebase":
+	default:
+		return fail("merge.method must be merge, squash or rebase")
+	}
+	if meta.IsDefined("setup") && strings.TrimSpace(c.Setup.Run) == "" {
+		return fail("setup.run is empty")
+	}
+	if c.Setup.Timeout == 0 {
+		c.Setup.Timeout = defaultTimeout
+	}
+	for name, k := range c.Checks {
+		if !checkName.MatchString(name) || name == "setup" {
+			return fail("%q can't be a check name", name)
+		}
+		if strings.TrimSpace(k.Run) == "" {
+			return fail("checks.%s.run is empty", name)
+		}
+		if meta.IsDefined("checks", name, "shards") && k.Shards < 1 {
+			return fail("checks.%s.shards must be 1 or more", name)
+		}
+		if k.Shards == 0 {
+			k.Shards = 1
+		}
+		usesFiles := strings.Contains(k.Run, "{files}")
+		if usesFiles != (k.Files != "") {
+			return fail("checks.%s needs both files and {files} in run, or neither", name)
+		}
+		if k.Shards > 1 && !usesFiles && !strings.Contains(k.Run, "{shard}") {
+			return fail("checks.%s has shards, so run needs {files} or {shard}", name)
+		}
+		if k.Timeout == 0 {
+			k.Timeout = defaultTimeout
+		}
+		c.Checks[name] = k
+	}
+	return c, nil
+}
+
+func (c config) checkNames() []string {
+	names := make([]string, 0, len(c.Checks))
+	for name := range c.Checks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}

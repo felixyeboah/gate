@@ -1,0 +1,8 @@
+[checks.format]
+run = 'test -z "$(gofmt -l . | tee /dev/stderr)"'
+
+[checks.vet]
+run = "go vet ./..."
+
+[checks.test]
+run = "go test -count=1 ./..."

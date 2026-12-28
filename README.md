@@ -1,0 +1,68 @@
+# gate
+
+Runs a repo's checks on this machine, and merges only what passed. No GitHub Actions.
+
+```sh
+gate                 # test the current commit, merged with its base
+gate pr              # test, then push and open a PR (extra flags go to gh pr create)
+gate merge 39        # merge a PR, only if it passes with the latest base
+```
+
+`--base <branch>` picks another base. `--fresh` tests again even if these files already passed.
+
+Exit codes: `0` passed, `1` a check failed, `2` gate couldn't run, `130` stopped.
+
+## Install
+
+Needs Go, `git` and a logged-in `gh`. Postgres is only for repos that ask for it.
+
+```sh
+go build -o ~/.local/bin/gate .
+brew install postgresql@16   # don't start it; gate runs its own
+```
+
+## Add a repo
+
+Commit a `gate.toml`:
+
+```toml
+base = "main"                    # default: GitHub's default branch
+
+[setup]                          # runs first, in the clean copy
+run = "uv venv -q --python 3.12 && uv pip install -q -r requirements.txt"
+
+[services]
+postgres = "16"                  # empty server, one database per check and shard
+
+[env]                            # ${PGHOST} ${PGPORT} ${PGUSER} ${PGDATABASE} come from gate
+TEST_DATABASE_URL = "postgresql+asyncpg://${PGUSER}@${PGHOST}:${PGPORT}/${PGDATABASE}"
+
+[checks.test]                    # checks and shards all run at the same time
+run = ".venv/bin/python -m pytest -q {files}"
+files = "tests/test_*.py"        # shared between the shards
+shards = 3                       # or put {shard} and {shards} in run
+timeout = "10m"                  # default 20m
+
+[merge]
+method = "squash"                # default merge
+```
+
+## What a pass means
+
+- It tests the committed files **merged with the latest base**, in a separate clone. Uncommitted files and
+  ignored ones, such as `.env`, aren't there.
+- Checks get `PATH`, `HOME` and a few basics from your shell, never its secrets.
+- Every check has to finish and exit `0`. A crash, a timeout or a file pattern that matches nothing is not a pass.
+- A pass belongs to those exact files. The same files aren't tested twice; any change is.
+- One run at a time on this machine. Others wait.
+
+The result goes on the commit in GitHub as the status `gate`.
+
+## Limits
+
+- Checks can still read your home folder, so only run code you trust. `gate merge` refuses PRs from forks.
+- It tests on this machine's system. A Linux-only problem won't show on a Mac.
+- GitHub doesn't enforce it. Someone can still press Merge on a red PR.
+- A process that moves itself to a new session (`setsid`) can outlive its check.
+
+Logs are kept for 14 days in `~/Library/Caches/gate/logs`.
