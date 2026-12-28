@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -182,14 +181,14 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 		s.job.log = filepath.Join(logDir, strings.NewReplacer(" ", "-", "/", "-of-").Replace(s.name)+".log")
 	}
 
-	g.runSteps(ctx, setup)
+	g.runSteps(ctx, setup, 1)
 	if len(setup) > 0 && !allPassed(setup) {
 		return steps, nil
 	}
 	if err := separate(ctx, checks, src, runDir); err != nil {
 		return nil, err
 	}
-	g.runSteps(ctx, checks)
+	g.runSteps(ctx, checks, cfg.Jobs)
 	return steps, nil
 }
 
@@ -220,12 +219,13 @@ func separate(ctx context.Context, checks []*step, src, runDir string) error {
 	return err
 }
 
-func (g *gate) runSteps(ctx context.Context, steps []*step) {
-	slots := make(chan struct{}, runtime.NumCPU())
+// runSteps starts steps in order, at most jobs at a time.
+func (g *gate) runSteps(ctx context.Context, steps []*step, jobs int) {
+	slots := make(chan struct{}, jobs)
 	var wg sync.WaitGroup
 	for _, s := range steps {
+		slots <- struct{}{}
 		wg.Go(func() {
-			slots <- struct{}{}
 			defer func() { <-slots }()
 			start := time.Now()
 			s.state, s.detail = execute(ctx, s.job)
@@ -280,7 +280,7 @@ func addEnv(env, extra map[string]string) error {
 
 func planChecks(ctx context.Context, cfg config, src string) ([]*step, error) {
 	var steps []*step
-	for _, name := range cfg.checkNames() {
+	for _, name := range cfg.order {
 		c := cfg.Checks[name]
 		groups := make([][]string, c.Shards)
 		if c.Files != "" {

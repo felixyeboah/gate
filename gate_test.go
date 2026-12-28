@@ -25,6 +25,7 @@ func TestStrictConfig(t *testing.T) {
 		"files never used":       "[checks.a]\nrun = 'pytest'\nfiles = '*.py'",
 		"{files} never set":      "[checks.a]\nrun = 'pytest {files}'",
 		"zero shards":            "[checks.a]\nrun = 'x {shard}'\nshards = 0",
+		"zero jobs":              "jobs = 0\n[checks.a]\nrun = 'true'",
 		"zero timeout":           "[checks.a]\nrun = 'true'\ntimeout = '0s'",
 		"empty setup":            "[setup]\nrun = ''\n[checks.a]\nrun = 'true'",
 		"unknown merge method":   "[merge]\nmethod = 'fast'\n[checks.a]\nrun = 'true'",
@@ -377,6 +378,19 @@ test -z "${DATABASE_URL:-}"
 `+bin+`/psql "$URL" -v ON_ERROR_STOP=1 -c "create table only_one_shard_can_make_this (id int)" # {shard}
 '''`)
 	p.expect(0)
+}
+
+func TestJobsRunInOrder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	check := "[checks.%s]\nrun = 'mkdir \"$HOME/busy\"; echo %s >> \"$HOME/order\"; sleep 0.2; rmdir \"$HOME/busy\"'\n"
+	config := "jobs = 1\n"
+	for _, name := range []string{"zebra", "apple", "mango"} {
+		config += fmt.Sprintf(check, name, name)
+	}
+	newProject(t, config).expect(0)
+	if got := strings.Fields(readPID(filepath.Join(os.Getenv("HOME"), "order"))); !reflect.DeepEqual(got, []string{"zebra", "apple", "mango"}) {
+		t.Errorf("ran %v", got)
+	}
 }
 
 func TestUnknownReferenceIsAnError(t *testing.T) {

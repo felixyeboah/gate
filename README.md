@@ -27,6 +27,7 @@ Commit a `gate.toml`:
 
 ```toml
 base = "main"                    # default: GitHub's default branch
+jobs = 2                         # checks and shards at a time, in this order. Default: one per core
 
 [setup]                          # runs first, in the clean copy
 run = "uv venv -q --python 3.12 && uv pip install -q -r requirements.txt"
@@ -37,7 +38,7 @@ postgres = "16"                  # empty server, one database per check and shar
 [env]                            # ${PGHOST} ${PGPORT} ${PGUSER} ${PGDATABASE} come from gate
 TEST_DATABASE_URL = "postgresql+asyncpg://${PGUSER}@${PGHOST}:${PGPORT}/${PGDATABASE}"
 
-[checks.test]                    # checks and shards all run at the same time
+[checks.test]                    # as many as you like
 run = ".venv/bin/python -m pytest -q {files}"
 files = "tests/test_*.py"        # shared between the shards
 shards = 3                       # or put {shard} and {shards} in run

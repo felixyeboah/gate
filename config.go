@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
-	"sort"
+	"runtime"
 	"strings"
 	"time"
 
@@ -16,11 +16,14 @@ const configFile = "gate.toml"
 
 type config struct {
 	Base     string            `toml:"base"`
+	Jobs     int               `toml:"jobs"`
 	Setup    command           `toml:"setup"`
 	Services services          `toml:"services"`
 	Env      map[string]string `toml:"env"`
 	Checks   map[string]check  `toml:"checks"`
 	Merge    merge             `toml:"merge"`
+
+	order []string // check names as written
 }
 
 type command struct {
@@ -85,6 +88,20 @@ func parseConfig(text string) (config, error) {
 	if unknown := meta.Undecoded(); len(unknown) > 0 {
 		return fail("unknown key %q", unknown[0].String())
 	}
+	for _, key := range meta.Keys() {
+		if len(key) == 2 && key[0] == "checks" {
+			c.order = append(c.order, key[1])
+		}
+	}
+	if len(c.order) != len(c.Checks) {
+		return fail("write each check as its own [checks.<name>]")
+	}
+	if meta.IsDefined("jobs") && c.Jobs < 1 {
+		return fail("jobs must be 1 or more")
+	}
+	if c.Jobs == 0 {
+		c.Jobs = runtime.NumCPU()
+	}
 	if len(c.Checks) == 0 {
 		return fail("no [checks.<name>]")
 	}
@@ -130,13 +147,4 @@ func parseConfig(text string) (config, error) {
 		c.Checks[name] = k
 	}
 	return c, nil
-}
-
-func (c config) checkNames() []string {
-	names := make([]string, 0, len(c.Checks))
-	for name := range c.Checks {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
