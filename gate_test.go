@@ -265,6 +265,23 @@ func TestTestsTheMergeNotTheBranch(t *testing.T) {
 	p.expect(1)
 }
 
+func TestBranchOlderThanGateToml(t *testing.T) {
+	config := "[merge]\nmethod = 'squash'\n[checks.a]\nrun = 'test ! -e bad.txt'"
+	p := newProject(t, config)
+	p.sh(p.dir, "git checkout -q main && git rm -q gate.toml && echo x > x.txt && git add . && git commit -qm 'no gate yet' && git push -q origin main && git checkout -q -B feature")
+	p.commit("mine.txt", "x")
+	contains(t, p.expect(2), "no gate.toml")
+	p.moveMain("gate.toml", config)
+	p.expect(0)
+	p.openPR("")
+	p.asked()
+	p.expect(0, "merge", "7")
+	contains(t, p.asked(), "pr merge 7 -R owner/repo --squash")
+	p.sh(p.dir, "git reset -q --hard HEAD~1")
+	p.commit("bad.txt", "x")
+	p.expect(1)
+}
+
 func TestConflictStops(t *testing.T) {
 	p := newProject(t, "[checks.a]\nrun = 'true'")
 	p.commit("same.txt", "mine")

@@ -100,7 +100,7 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	case "merge":
 		return g.merge(ctx, number)
 	}
-	head, onto, _, err := g.current(ctx, *base)
+	head, onto, err := g.current(ctx, *base)
 	if err != nil {
 		return err
 	}
@@ -111,17 +111,18 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	return g.testAndPost(ctx, t)
 }
 
-// current reads the commit to test and the branch it will merge into.
-func (g *gate) current(ctx context.Context, base string) (string, string, config, error) {
+// current reads the commit to test and the branch it will merge into. The commit may be older than
+// its base's gate.toml. The checks come from the merged files, so that's fine.
+func (g *gate) current(ctx context.Context, base string) (string, string, error) {
 	head, err := g.repo.run(ctx, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return "", "", config{}, err
-	}
-	cfg, err := g.repo.configAt(ctx, head)
-	if err != nil {
-		return "", "", config{}, err
+		return "", "", err
 	}
 	if base == "" {
+		cfg, _, err := g.repo.configAt(ctx, head)
+		if err != nil {
+			return "", "", err
+		}
 		base = cfg.Base
 	}
 	if base == "" {
@@ -130,7 +131,7 @@ func (g *gate) current(ctx context.Context, base string) (string, string, config
 	if n := g.repo.uncommitted(ctx); n > 0 {
 		g.say("not testing %d uncommitted %s", n, map[bool]string{true: "file", false: "files"}[n == 1])
 	}
-	return head, base, cfg, nil
+	return head, base, nil
 }
 
 // ownFlags separates gate's flags from the ones meant for gh pr create.

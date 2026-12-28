@@ -82,12 +82,18 @@ func openRepo(ctx context.Context, dir string) (repo, error) {
 	return r, nil
 }
 
-func (r repo) configAt(ctx context.Context, commit string) (config, error) {
-	text, err := r.run(ctx, "show", commit+":"+configFile)
-	if err != nil {
-		return config{}, fmt.Errorf("no %s in %s. Commit one first", configFile, short(commit))
+// configAt reads the config in a commit or tree. found is false if there isn't one.
+func (r repo) configAt(ctx context.Context, tree string) (c config, found bool, err error) {
+	file, err := r.run(ctx, "ls-tree", "--name-only", "--full-tree", tree, configFile)
+	if err != nil || file == "" {
+		return config{}, false, err
 	}
-	return parseConfig(text)
+	text, err := r.run(ctx, "show", tree+":"+configFile)
+	if err != nil {
+		return config{}, false, err
+	}
+	c, err = parseConfig(text)
+	return c, true, err
 }
 
 func (r repo) defaultBase(ctx context.Context) string {
