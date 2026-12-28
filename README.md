@@ -63,6 +63,7 @@ The result goes on the commit in GitHub as the status `gate`.
 - Checks can still read your home folder, so only run code you trust. `gate merge` refuses PRs from forks.
 - It tests on this machine's system. A Linux-only problem won't show on a Mac.
 - GitHub doesn't enforce it. Someone can still press Merge on a red PR.
+- Only runs started with `gate` queue. Other heavy work on the machine slows a run and can push it past a timeout.
 - A process that moves itself to a new session (`setsid`) can outlive its check.
 
 Logs are kept for 14 days in `~/Library/Caches/gate/logs`.
