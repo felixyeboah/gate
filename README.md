@@ -47,10 +47,13 @@ timeout = "10m"                  # default 20m
 method = "squash"                # default merge
 ```
 
+A repo with a `.node-version` or `.nvmrc` gets that Node, from nvm, fnm, mise, Homebrew or your `PATH`.
+
 ## What a pass means
 
 - It tests the committed files **merged with the latest base**, in a separate clone. Uncommitted files and
   ignored ones, such as `.env`, aren't there.
+- Each check works in its own copy of the folder `setup` prepared. Shards of one check share theirs.
 - Checks get `PATH`, `HOME` and a few basics from your shell, never its secrets.
 - Every check has to finish and exit `0`. A crash, a timeout or a file pattern that matches nothing is not a pass.
 - A pass belongs to those exact files. The same files aren't tested twice; any change is.
