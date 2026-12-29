@@ -13,7 +13,7 @@ import (
 )
 
 // Bump when a change to gate means an old pass no longer counts.
-const passVersion = "v1"
+const passVersion = "v2"
 
 const keepLogs = 14 * 24 * time.Hour
 

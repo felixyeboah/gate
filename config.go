@@ -3,7 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
+	"maps"
 	"regexp"
 	"runtime"
 	"slices"
@@ -42,12 +42,21 @@ type services struct {
 type check struct {
 	Run     string   `toml:"run"`
 	Files   string   `toml:"files"`
+	Bases   []string `toml:"bases"`
 	Shards  int      `toml:"shards"`
 	Timeout duration `toml:"timeout"`
 }
 
 type merge struct {
-	Method string `toml:"method"`
+	Method string            `toml:"method"`
+	Into   map[string]string `toml:"into"`
+}
+
+func (m merge) method(base string) string {
+	if method := m.Into[base]; method != "" {
+		return method
+	}
+	return m.Method
 }
 
 type duration time.Duration
@@ -68,15 +77,16 @@ var (
 	majorVersion = regexp.MustCompile(`^[0-9]+$`)
 )
 
-func loadConfig(path string) (config, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return config{}, fmt.Errorf("no %s in the commit being tested", configFile)
+// checksFor lists the checks a merge into base needs, as written.
+func (c config) checksFor(base string) (needed, others []string) {
+	for _, name := range c.order {
+		if bases := c.Checks[name].Bases; len(bases) == 0 || slices.Contains(bases, base) {
+			needed = append(needed, name)
+		} else {
+			others = append(others, name)
+		}
 	}
-	if err != nil {
-		return config{}, err
-	}
-	return parseConfig(string(data))
+	return needed, others
 }
 
 // covers says whether these checks are enough for a merge into base.
@@ -128,12 +138,13 @@ func parseConfig(text string) (config, error) {
 	if c.Base != "" && !c.covers(c.Base) {
 		return fail("base %q isn't in bases", c.Base)
 	}
-	switch c.Merge.Method {
-	case "":
+	if !meta.IsDefined("merge", "method") {
 		c.Merge.Method = "merge"
-	case "merge", "squash", "rebase":
-	default:
-		return fail("merge.method must be merge, squash or rebase")
+	}
+	for _, method := range append(slices.Collect(maps.Values(c.Merge.Into)), c.Merge.Method) {
+		if !slices.Contains([]string{"merge", "squash", "rebase"}, method) {
+			return fail("%q isn't a merge method. Use merge, squash or rebase", method)
+		}
 	}
 	if meta.IsDefined("setup") && strings.TrimSpace(c.Setup.Run) == "" {
 		return fail("setup.run is empty")
@@ -147,6 +158,9 @@ func parseConfig(text string) (config, error) {
 		}
 		if strings.TrimSpace(k.Run) == "" {
 			return fail("checks.%s.run is empty", name)
+		}
+		if meta.IsDefined("checks", name, "bases") && len(k.Bases) == 0 {
+			return fail("checks.%s.bases is empty", name)
 		}
 		if meta.IsDefined("checks", name, "shards") && k.Shards < 1 {
 			return fail("checks.%s.shards must be 1 or more", name)

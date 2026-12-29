@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,7 +36,6 @@ func (g *gate) say(format string, args ...any) {
 
 type step struct {
 	name   string
-	check  string // its shards share a folder
 	job    job
 	state  state
 	detail string
@@ -45,13 +45,21 @@ type step struct {
 // test runs every check on the target, or returns at once if the same files already passed.
 func (g *gate) test(ctx context.Context, t target) error {
 	g.say("%s  %s", g.repo.slug, t)
-	// Before looking for a pass: a release can have the very files that passed for another branch.
-	if cfg, found, err := g.repo.configAt(ctx, t.tree); err != nil {
+	cfg, found, err := g.repo.configAt(ctx, t.tree)
+	if err != nil {
 		return err
-	} else if found && !cfg.covers(t.base) {
+	}
+	if !found {
+		return fmt.Errorf("no %s in the commit being tested", configFile)
+	}
+	if !cfg.covers(t.base) {
 		return fmt.Errorf("these checks only cover merges into %s, not %s", strings.Join(cfg.Bases, ", "), t.base)
 	}
-	if g.reuse(t) {
+	needed, others := cfg.checksFor(t.base)
+	if len(needed) == 0 {
+		return fmt.Errorf("%s has no checks for merges into %s", configFile, t.base)
+	}
+	if g.reuse(t, needed) {
 		return nil
 	}
 	unlock, err := g.store.lock(ctx, g.repo.slug+" "+short(t.head), func(who string) { g.say("  waiting for %s", who) })
@@ -59,7 +67,7 @@ func (g *gate) test(ctx context.Context, t target) error {
 		return err
 	}
 	defer unlock()
-	if g.reuse(t) { // whoever we waited for may have tested the same files
+	if g.reuse(t, needed) { // whoever we waited for may have tested the same files
 		return nil
 	}
 	if err := sweep(g.store.runs()); err != nil {
@@ -71,8 +79,12 @@ func (g *gate) test(ctx context.Context, t target) error {
 		return err
 	}
 
+	// Named each time, so that a mistyped branch can't quietly drop a check.
+	for _, name := range others {
+		g.say("  - %-12s only for %s", name, strings.Join(cfg.Checks[name].Bases, ", "))
+	}
 	start := time.Now()
-	steps, err := g.runChecks(ctx, t)
+	steps, err := g.runChecks(ctx, t, cfg, needed)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -84,10 +96,7 @@ func (g *gate) test(ctx context.Context, t target) error {
 		g.say("failed in %s", took)
 		return errFailed
 	}
-	p := pass{Head: t.head, Base: t.base + "@" + t.baseHead, At: time.Now().UTC(), Took: took.String()}
-	for _, s := range steps {
-		p.Checked = append(p.Checked, s.name)
-	}
+	p := pass{Head: t.head, Base: t.base + "@" + t.baseHead, At: time.Now().UTC(), Took: took.String(), Checked: needed}
 	if err := g.store.savePass(g.repo.slug, t.tree, p); err != nil {
 		return err
 	}
@@ -95,11 +104,16 @@ func (g *gate) test(ctx context.Context, t target) error {
 	return nil
 }
 
-func (g *gate) reuse(t target) bool {
+// reuse accepts an earlier pass on the same files only if it ran every check needed now. A release
+// has the same files as the branch it comes from, and can need more.
+func (g *gate) reuse(t target, needed []string) bool {
 	if g.fresh {
 		return false
 	}
 	p, ok := g.store.findPass(g.repo.slug, t.tree)
+	for _, name := range needed {
+		ok = ok && slices.Contains(p.Checked, name)
+	}
 	if ok {
 		g.say("passed already, %s", p.At.Local().Format("2 Jan 15:04"))
 	}
@@ -116,7 +130,7 @@ func allPassed(steps []*step) bool {
 	return len(steps) > 0
 }
 
-func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err error) {
+func (g *gate) runChecks(ctx context.Context, t target, cfg config, needed []string) (steps []*step, err error) {
 	runDir, err := os.MkdirTemp(g.store.runs(), "")
 	if err != nil {
 		return nil, err
@@ -134,11 +148,7 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 	if err := g.repo.checkout(ctx, t, src); err != nil {
 		return nil, err
 	}
-	cfg, err := loadConfig(filepath.Join(src, configFile))
-	if err != nil {
-		return nil, err
-	}
-	checks, err := planChecks(ctx, cfg, src)
+	checks, err := planChecks(ctx, cfg, needed, src)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +175,7 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 			return nil, err
 		}
 		defer pg.stop()
+		path += string(os.PathListSeparator) + pg.bin // psql and friends
 	}
 	for i, s := range steps {
 		tmp := filepath.Join(runDir, "tmp"+strconv.Itoa(i))
@@ -200,38 +211,15 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 	if len(setup) > 0 && !allPassed(setup) {
 		return steps, nil
 	}
-	if err := separate(ctx, checks, src, runDir); err != nil {
-		return nil, err
+	// Each works in its own copy of the folder setup prepared, so that a build and a type-check
+	// can't trip over each other's files. Copied as they start, so src has to stay as it is.
+	if len(checks) > 1 {
+		for i, s := range checks {
+			s.job.dir, s.job.copyOf = filepath.Join(runDir, "check"+strconv.Itoa(i)), src
+		}
 	}
 	g.runSteps(ctx, checks, cfg.Jobs)
 	return steps, nil
-}
-
-// separate gives each check its own copy of the folder setup prepared, so that a build and a
-// type-check can't trip over each other's files.
-func separate(ctx context.Context, checks []*step, src, runDir string) error {
-	folders := map[string]string{checks[0].check: src}
-	for _, s := range checks {
-		if folders[s.check] == "" {
-			folders[s.check] = filepath.Join(runDir, "check-"+s.check)
-		}
-		s.job.dir = folders[s.check]
-	}
-	errs := make(chan error, len(folders))
-	for _, dir := range folders {
-		go func() {
-			if dir == src {
-				errs <- nil
-				return
-			}
-			errs <- copyTree(ctx, src, dir)
-		}()
-	}
-	var err error
-	for range folders {
-		err = errors.Join(err, <-errs)
-	}
-	return err
 }
 
 // runSteps starts steps in order, at most jobs at a time.
@@ -293,9 +281,9 @@ func addEnv(env, extra map[string]string) error {
 	return nil
 }
 
-func planChecks(ctx context.Context, cfg config, src string) ([]*step, error) {
+func planChecks(ctx context.Context, cfg config, needed []string, src string) ([]*step, error) {
 	var steps []*step
-	for _, name := range cfg.order {
+	for _, name := range needed {
 		c := cfg.Checks[name]
 		groups := make([][]string, c.Shards)
 		if c.Files != "" {
@@ -315,7 +303,7 @@ func planChecks(ctx context.Context, cfg config, src string) ([]*step, error) {
 			})
 		}
 		for i, files := range groups {
-			s := &step{name: name, check: name}
+			s := &step{name: name}
 			if len(groups) > 1 {
 				s.name = fmt.Sprintf("%s %d/%d", name, i+1, len(groups))
 			}
