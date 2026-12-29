@@ -27,6 +27,7 @@ Commit a `gate.toml`:
 
 ```toml
 base = "main"                    # default: GitHub's default branch
+jobs = 2                         # checks and shards at a time, in this order. Default: one per core
 
 [setup]                          # runs first, in the clean copy
 run = "uv venv -q --python 3.12 && uv pip install -q -r requirements.txt"
@@ -37,7 +38,7 @@ postgres = "16"                  # empty server, one database per check and shar
 [env]                            # ${PGHOST} ${PGPORT} ${PGUSER} ${PGDATABASE} come from gate
 TEST_DATABASE_URL = "postgresql+asyncpg://${PGUSER}@${PGHOST}:${PGPORT}/${PGDATABASE}"
 
-[checks.test]                    # checks and shards all run at the same time
+[checks.test]                    # as many as you like
 run = ".venv/bin/python -m pytest -q {files}"
 files = "tests/test_*.py"        # shared between the shards
 shards = 3                       # or put {shard} and {shards} in run
@@ -47,10 +48,13 @@ timeout = "10m"                  # default 20m
 method = "squash"                # default merge
 ```
 
+A repo with a `.node-version` or `.nvmrc` gets that Node, from nvm, fnm, mise, Homebrew or your `PATH`.
+
 ## What a pass means
 
 - It tests the committed files **merged with the latest base**, in a separate clone. Uncommitted files and
   ignored ones, such as `.env`, aren't there.
+- Each check works in its own copy of the folder `setup` prepared. Shards of one check share theirs.
 - Checks get `PATH`, `HOME` and a few basics from your shell, never its secrets.
 - Every check has to finish and exit `0`. A crash, a timeout or a file pattern that matches nothing is not a pass.
 - A pass belongs to those exact files. The same files aren't tested twice; any change is.

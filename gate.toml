@@ -5,4 +5,9 @@ run = 'test -z "$(gofmt -l . | tee /dev/stderr)"'
 run = "go vet ./..."
 
 [checks.test]
-run = "go test -count=1 ./..."
+shards = 4
+run = '''
+names=$(go test -list . | grep '^Test' | awk 'NR % {shards} == {shard} - 1' | paste -sd '|' -)
+test -n "$names"
+go test -count=1 -run "^($names)$" .
+'''

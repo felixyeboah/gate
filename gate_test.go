@@ -25,6 +25,7 @@ func TestStrictConfig(t *testing.T) {
 		"files never used":       "[checks.a]\nrun = 'pytest'\nfiles = '*.py'",
 		"{files} never set":      "[checks.a]\nrun = 'pytest {files}'",
 		"zero shards":            "[checks.a]\nrun = 'x {shard}'\nshards = 0",
+		"zero jobs":              "jobs = 0\n[checks.a]\nrun = 'true'",
 		"zero timeout":           "[checks.a]\nrun = 'true'\ntimeout = '0s'",
 		"empty setup":            "[setup]\nrun = ''\n[checks.a]\nrun = 'true'",
 		"unknown merge method":   "[merge]\nmethod = 'fast'\n[checks.a]\nrun = 'true'",
@@ -264,6 +265,23 @@ func TestTestsTheMergeNotTheBranch(t *testing.T) {
 	p.expect(1)
 }
 
+func TestBranchOlderThanGateToml(t *testing.T) {
+	config := "[merge]\nmethod = 'squash'\n[checks.a]\nrun = 'test ! -e bad.txt'"
+	p := newProject(t, config)
+	p.sh(p.dir, "git checkout -q main && git rm -q gate.toml && echo x > x.txt && git add . && git commit -qm 'no gate yet' && git push -q origin main && git checkout -q -B feature")
+	p.commit("mine.txt", "x")
+	contains(t, p.expect(2), "no gate.toml")
+	p.moveMain("gate.toml", config)
+	p.expect(0)
+	p.openPR("")
+	p.asked()
+	p.expect(0, "merge", "7")
+	contains(t, p.asked(), "pr merge 7 -R owner/repo --squash")
+	p.sh(p.dir, "git reset -q --hard HEAD~1")
+	p.commit("bad.txt", "x")
+	p.expect(1)
+}
+
 func TestConflictStops(t *testing.T) {
 	p := newProject(t, "[checks.a]\nrun = 'true'")
 	p.commit("same.txt", "mine")
@@ -377,6 +395,19 @@ test -z "${DATABASE_URL:-}"
 `+bin+`/psql "$URL" -v ON_ERROR_STOP=1 -c "create table only_one_shard_can_make_this (id int)" # {shard}
 '''`)
 	p.expect(0)
+}
+
+func TestJobsRunInOrder(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	check := "[checks.%s]\nrun = 'mkdir \"$HOME/busy\"; echo %s >> \"$HOME/order\"; sleep 0.2; rmdir \"$HOME/busy\"'\n"
+	config := "jobs = 1\n"
+	for _, name := range []string{"zebra", "apple", "mango"} {
+		config += fmt.Sprintf(check, name, name)
+	}
+	newProject(t, config).expect(0)
+	if got := strings.Fields(readPID(filepath.Join(os.Getenv("HOME"), "order"))); !reflect.DeepEqual(got, []string{"zebra", "apple", "mango"}) {
+		t.Errorf("ran %v", got)
+	}
 }
 
 func TestUnknownReferenceIsAnError(t *testing.T) {

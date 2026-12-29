@@ -45,7 +45,7 @@ func (g *gate) pr(ctx context.Context, base string, createArgs []string) error {
 	if err != nil {
 		return errors.New("not on a branch")
 	}
-	head, base, _, err := g.current(ctx, base)
+	head, base, err := g.current(ctx, base)
 	if err != nil {
 		return err
 	}
@@ -135,10 +135,6 @@ func (g *gate) merge(ctx context.Context, number string) error {
 	if head != p.HeadRefOid {
 		return fmt.Errorf("#%s just changed. Try again", number)
 	}
-	cfg, err := g.repo.configAt(ctx, head)
-	if err != nil {
-		return err
-	}
 	t, err := g.repo.merged(ctx, head, p.BaseRefName)
 	if err != nil {
 		return err
@@ -157,6 +153,10 @@ func (g *gate) merge(ctx context.Context, number string) error {
 		g.say("%s moved while this ran, so testing again", p.BaseRefName)
 		t = latest
 		g.fresh = false
+	}
+	cfg, _, err := g.repo.configAt(ctx, t.tree)
+	if err != nil {
+		return err
 	}
 	if _, err := g.gh(ctx, "pr", "merge", number, "-R", g.repo.slug, "--"+cfg.Merge.Method, "--match-head-commit", head); err != nil {
 		return err

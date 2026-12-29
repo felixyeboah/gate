@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,12 +34,12 @@ func (g *gate) say(format string, args ...any) {
 }
 
 type step struct {
-	name     string
-	job      job
-	postgres string // its own database, if any
-	state    state
-	detail   string
-	took     time.Duration
+	name   string
+	check  string // its shards share a folder
+	job    job
+	state  state
+	detail string
+	took   time.Duration
 }
 
 // test runs every check on the target, or returns at once if the same files already passed.
@@ -143,6 +142,17 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 	setup := steps
 	steps = append(steps, checks...)
 
+	path := os.Getenv("PATH")
+	if want, err := wantedNode(src); err != nil {
+		return nil, err
+	} else if want != "" {
+		dir, version, err := findNode(want)
+		if err != nil {
+			return nil, err
+		}
+		path = dir + string(os.PathListSeparator) + path
+		g.say("  node %s", version)
+	}
 	var pg *postgres
 	if cfg.Services.Postgres != "" {
 		if pg, err = startPostgres(ctx, cfg.Services.Postgres, runDir, logDir); err != nil {
@@ -156,6 +166,7 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 			return nil, err
 		}
 		env := checkEnv(tmp)
+		env["PATH"] = path
 		if pg != nil {
 			database := "gate_" + strconv.Itoa(i)
 			if err := pg.createDatabase(ctx, database); err != nil {
@@ -170,20 +181,51 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 		s.job.log = filepath.Join(logDir, strings.NewReplacer(" ", "-", "/", "-of-").Replace(s.name)+".log")
 	}
 
-	g.runSteps(ctx, setup)
+	g.runSteps(ctx, setup, 1)
 	if len(setup) > 0 && !allPassed(setup) {
 		return steps, nil
 	}
-	g.runSteps(ctx, checks)
+	if err := separate(ctx, checks, src, runDir); err != nil {
+		return nil, err
+	}
+	g.runSteps(ctx, checks, cfg.Jobs)
 	return steps, nil
 }
 
-func (g *gate) runSteps(ctx context.Context, steps []*step) {
-	slots := make(chan struct{}, runtime.NumCPU())
+// separate gives each check its own copy of the folder setup prepared, so that a build and a
+// type-check can't trip over each other's files.
+func separate(ctx context.Context, checks []*step, src, runDir string) error {
+	folders := map[string]string{checks[0].check: src}
+	for _, s := range checks {
+		if folders[s.check] == "" {
+			folders[s.check] = filepath.Join(runDir, "check-"+s.check)
+		}
+		s.job.dir = folders[s.check]
+	}
+	errs := make(chan error, len(folders))
+	for _, dir := range folders {
+		go func() {
+			if dir == src {
+				errs <- nil
+				return
+			}
+			errs <- copyTree(ctx, src, dir)
+		}()
+	}
+	var err error
+	for range folders {
+		err = errors.Join(err, <-errs)
+	}
+	return err
+}
+
+// runSteps starts steps in order, at most jobs at a time.
+func (g *gate) runSteps(ctx context.Context, steps []*step, jobs int) {
+	slots := make(chan struct{}, jobs)
 	var wg sync.WaitGroup
 	for _, s := range steps {
+		slots <- struct{}{}
 		wg.Go(func() {
-			slots <- struct{}{}
 			defer func() { <-slots }()
 			start := time.Now()
 			s.state, s.detail = execute(ctx, s.job)
@@ -238,7 +280,7 @@ func addEnv(env, extra map[string]string) error {
 
 func planChecks(ctx context.Context, cfg config, src string) ([]*step, error) {
 	var steps []*step
-	for _, name := range cfg.checkNames() {
+	for _, name := range cfg.order {
 		c := cfg.Checks[name]
 		groups := make([][]string, c.Shards)
 		if c.Files != "" {
@@ -258,7 +300,7 @@ func planChecks(ctx context.Context, cfg config, src string) ([]*step, error) {
 			})
 		}
 		for i, files := range groups {
-			s := &step{name: name}
+			s := &step{name: name, check: name}
 			if len(groups) > 1 {
 				s.name = fmt.Sprintf("%s %d/%d", name, i+1, len(groups))
 			}
