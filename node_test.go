@@ -61,13 +61,16 @@ func TestTwoNodeVersionsIsAnError(t *testing.T) {
 	contains(t, p.expect(2), "both set the Node version")
 }
 
-func TestChecksDontShareAFolder(t *testing.T) {
+func TestChecksAndShardsDontShareAFolder(t *testing.T) {
 	p := newProject(t, `[setup]
 run = 'echo ready > prepared.txt; ln -s prepared.txt link.txt'
 [checks.a]
 run = 'grep -q ready link.txt; echo a > prepared.txt; echo a > mine.txt; sleep 1; test "$(cat prepared.txt mine.txt | sort -u)" = a'
 [checks.b]
 run = 'grep -q ready link.txt; echo b > prepared.txt; echo b > mine.txt; sleep 1; test "$(cat prepared.txt mine.txt | sort -u)" = b'
+[checks.d]
+shards = 2
+run = 'echo {shard} > mine.txt; sleep 1; test "$(cat mine.txt)" = {shard}'
 [checks.c]
 run = 'sleep 1; test ! -e mine.txt; grep -q ready prepared.txt; git status --porcelain | grep -q prepared.txt'`)
 	p.expect(0)

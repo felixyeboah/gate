@@ -35,7 +35,7 @@ jobs = 2                         # checks and shards at a time, in this order. D
 run = "uv venv -q --python 3.12 && uv pip install -q -r requirements.txt"
 
 [services]
-postgres = "16"                  # empty server, one database per check and shard
+postgres = "16"                  # empty server, one database per check and shard. psql is on the PATH
 redis = "8"                      # one empty server per check and shard
 
 [env]                            # ${PGHOST} ${PGPORT} ${PGUSER} ${PGDATABASE} come from gate
@@ -48,8 +48,13 @@ files = "tests/test_*.py"        # shared between the shards
 shards = 3                       # or put {shard} and {shards} in run
 timeout = "10m"                  # default 20m
 
+[checks.browser]
+run = "pnpm test:e2e"
+bases = ["main"]                 # only for merges into these branches
+
 [merge]
 method = "squash"                # default merge
+into.main = "merge"              # another method for one branch
 ```
 
 A repo with a `.node-version` or `.nvmrc` gets that Node, from nvm, fnm, mise, Homebrew or your `PATH`.
@@ -58,9 +63,10 @@ A repo with a `.node-version` or `.nvmrc` gets that Node, from nvm, fnm, mise, H
 
 - It tests the committed files **merged with the latest base**, in a separate clone. Uncommitted files and
   ignored ones, such as `.env`, aren't there.
-- Each check works in its own copy of the folder `setup` prepared. Shards of one check share theirs.
+- Each check and shard works in its own copy of the folder `setup` prepared.
 - Checks get `PATH`, `HOME` and a few basics from your shell, never its secrets.
 - Every check has to finish and exit `0`. A crash, a timeout or a file pattern that matches nothing is not a pass.
+- A pass for one branch counts for another only if it ran every check that one needs.
 - A pass belongs to those exact files. The same files aren't tested twice; any change is.
 - One run at a time on this machine. Others wait.
 

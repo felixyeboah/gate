@@ -17,24 +17,26 @@ import (
 
 func TestStrictConfig(t *testing.T) {
 	for name, text := range map[string]string{
-		"no checks":              `base = "main"`,
-		"misspelled key":         "[checks.a]\nrun = 'true'\nshard = 3",
-		"misspelled section":     "[check.a]\nrun = 'true'",
-		"empty run":              "[checks.a]\nrun = ' '",
-		"shards run everything":  "[checks.a]\nrun = 'pytest'\nshards = 3",
-		"files never used":       "[checks.a]\nrun = 'pytest'\nfiles = '*.py'",
-		"{files} never set":      "[checks.a]\nrun = 'pytest {files}'",
-		"zero shards":            "[checks.a]\nrun = 'x {shard}'\nshards = 0",
-		"zero jobs":              "jobs = 0\n[checks.a]\nrun = 'true'",
-		"zero timeout":           "[checks.a]\nrun = 'true'\ntimeout = '0s'",
-		"empty setup":            "[setup]\nrun = ''\n[checks.a]\nrun = 'true'",
-		"unknown merge method":   "[merge]\nmethod = 'fast'\n[checks.a]\nrun = 'true'",
-		"check called setup":     "[checks.setup]\nrun = 'true'",
-		"postgres minor version": "[services]\npostgres = '16.1'\n[checks.a]\nrun = 'true'",
-		"empty redis version":    "[services]\nredis = ''\n[checks.a]\nrun = 'true'",
-		"vague node":             "node = 'lts'\n[checks.a]\nrun = 'true'",
-		"empty bases":            "bases = []\n[checks.a]\nrun = 'true'",
-		"base outside bases":     "base = 'dev'\nbases = ['main']\n[checks.a]\nrun = 'true'",
+		"no checks":               `base = "main"`,
+		"misspelled key":          "[checks.a]\nrun = 'true'\nshard = 3",
+		"misspelled section":      "[check.a]\nrun = 'true'",
+		"empty run":               "[checks.a]\nrun = ' '",
+		"shards run everything":   "[checks.a]\nrun = 'pytest'\nshards = 3",
+		"files never used":        "[checks.a]\nrun = 'pytest'\nfiles = '*.py'",
+		"{files} never set":       "[checks.a]\nrun = 'pytest {files}'",
+		"zero shards":             "[checks.a]\nrun = 'x {shard}'\nshards = 0",
+		"zero jobs":               "jobs = 0\n[checks.a]\nrun = 'true'",
+		"zero timeout":            "[checks.a]\nrun = 'true'\ntimeout = '0s'",
+		"empty setup":             "[setup]\nrun = ''\n[checks.a]\nrun = 'true'",
+		"unknown merge method":    "[merge]\nmethod = 'fast'\n[checks.a]\nrun = 'true'",
+		"check called setup":      "[checks.setup]\nrun = 'true'",
+		"postgres minor version":  "[services]\npostgres = '16.1'\n[checks.a]\nrun = 'true'",
+		"empty redis version":     "[services]\nredis = ''\n[checks.a]\nrun = 'true'",
+		"vague node":              "node = 'lts'\n[checks.a]\nrun = 'true'",
+		"empty check bases":       "[checks.a]\nrun = 'true'\nbases = []",
+		"unknown method for main": "[merge.into]\nmain = 'fast'\n[checks.a]\nrun = 'true'",
+		"empty bases":             "bases = []\n[checks.a]\nrun = 'true'",
+		"base outside bases":      "base = 'dev'\nbases = ['main']\n[checks.a]\nrun = 'true'",
 	} {
 		if _, err := parseConfig(text); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -396,6 +398,7 @@ URL = "postgresql://${PGUSER}@${PGHOST}:${PGPORT}/${PGDATABASE}"
 shards = 3
 run = '''
 test -z "${DATABASE_URL:-}"
+command -v psql
 [[ "$PGDATABASE" == *_test ]]
 `+bin+`/psql "$URL" -v ON_ERROR_STOP=1 -c "create table only_one_shard_can_make_this (id int)" # {shard}
 '''`)
@@ -445,6 +448,35 @@ func TestRefusesBasesItDoesntCover(t *testing.T) {
 	if asked := p.asked(); strings.Contains(asked, "pr merge") || strings.Contains(asked, "state=") {
 		t.Fatalf("went ahead anyway:\n%s", asked)
 	}
+}
+
+// The files are the same for both branches, so a pass for dev must not count for main.
+func TestReleaseNeedsItsOwnChecks(t *testing.T) {
+	config := func(browser string) string {
+		return "base = 'dev'\n[merge]\nmethod = 'squash'\ninto.main = 'merge'\n[checks.quick]\nrun = 'true'\n[checks.browser]\nbases = ['main']\nrun = '" + browser + "'"
+	}
+	p := newProject(t, config("false"))
+	p.sh(p.dir, "git push -q origin main:dev")
+	p.commit("mine.txt", "x")
+	contains(t, p.expect(0), "browser      only for main")
+	contains(t, p.expect(0), "passed already")
+	p.openPR("")
+	contains(t, p.expect(1, "merge", "7"), "✗ browser")
+	if strings.Contains(p.asked(), "pr merge") {
+		t.Fatal("merged a failing release")
+	}
+
+	p.commit("gate.toml", config("true"))
+	p.expect(0)
+	p.openPR("")
+	contains(t, p.expect(0, "merge", "7"), "✓ browser")
+	contains(t, p.asked(), "pr merge 7 -R owner/repo --merge ")
+	contains(t, p.expect(0), "passed already") // a release's pass covers dev
+}
+
+func TestNoChecksForABaseIsAnError(t *testing.T) {
+	p := newProject(t, "[checks.a]\nrun = 'true'\nbases = ['dev']")
+	contains(t, p.expect(2), "no checks for merges into main")
 }
 
 func TestJobsRunInOrder(t *testing.T) {
@@ -550,6 +582,13 @@ func TestMerge(t *testing.T) {
 		if strings.Contains(p.asked(), "pr merge") {
 			t.Fatal("merged a failing PR")
 		}
+	})
+	t.Run("merged, but the reply is lost", func(t *testing.T) {
+		p := newProject(t, config)
+		p.commit("mine.txt", "x")
+		p.openPR("")
+		p.sh(filepath.Dir(p.dir), "printf '\\nexit 1' >> merge.sh")
+		contains(t, p.expect(0, "merge", "7"), "merged as")
 	})
 	t.Run("main moves in the last second", func(t *testing.T) {
 		p := newProject(t, config)

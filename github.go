@@ -158,8 +158,11 @@ func (g *gate) merge(ctx context.Context, number string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := g.gh(ctx, "pr", "merge", number, "-R", g.repo.slug, "--"+cfg.Merge.Method, "--match-head-commit", head); err != nil {
-		return err
+	if _, err := g.gh(ctx, "pr", "merge", number, "-R", g.repo.slug, "--"+cfg.Merge.method(p.BaseRefName), "--match-head-commit", head); err != nil {
+		// GitHub can merge and then lose the reply.
+		if p, viewErr := g.pullRequest(ctx, number); viewErr != nil || p.State != "MERGED" {
+			return err
+		}
 	}
 	return g.confirmMerge(ctx, number, t)
 }

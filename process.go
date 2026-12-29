@@ -50,6 +50,7 @@ func envList(env map[string]string) []string {
 type job struct {
 	run     string
 	dir     string
+	copyOf  string // if set, dir is made as a copy of this first
 	env     map[string]string
 	log     string
 	timeout time.Duration
@@ -60,6 +61,13 @@ type job struct {
 func execute(ctx context.Context, j job) (state, string) {
 	if ctx.Err() != nil {
 		return cancelled, ""
+	}
+	if j.copyOf != "" {
+		if err := copyTree(ctx, j.copyOf, j.dir); ctx.Err() != nil {
+			return cancelled, ""
+		} else if err != nil {
+			return failed, err.Error()
+		}
 	}
 	// A plain file, not a pipe: a leftover child holding a pipe open would hang Wait.
 	log, err := os.Create(j.log)
