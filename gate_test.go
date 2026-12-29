@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -40,6 +41,22 @@ func TestStrictConfig(t *testing.T) {
 	} {
 		if _, err := parseConfig(text); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestReadmeExamplesWork(t *testing.T) {
+	text, err := os.ReadFile("README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := regexp.MustCompile("(?s)```toml\n(.*?)```").FindAllStringSubmatch(string(text), -1)
+	if len(examples) == 0 {
+		t.Fatal("no examples")
+	}
+	for _, e := range examples {
+		if _, err := parseConfig(e[1]); err != nil {
+			t.Errorf("%v\n%s", err, e[1])
 		}
 	}
 }
