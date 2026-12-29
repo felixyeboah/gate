@@ -23,23 +23,32 @@ type gate struct {
 	repo  repo
 	store store
 	fresh bool
+	only  []string // run just these checks, which is never a pass
 
-	mu  sync.Mutex
-	out io.Writer
+	mu    sync.Mutex
+	out   io.Writer
+	width func() int // the terminal's width, or nil if out isn't a terminal
+	live  string     // the line saying what's running, if one is showing
 }
 
 func (g *gate) say(format string, args ...any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.live != "" {
+		fmt.Fprint(g.out, clearLine)
+	}
 	fmt.Fprintf(g.out, format+"\n", args...)
+	fmt.Fprint(g.out, g.live)
 }
 
 type step struct {
-	name   string
-	job    job
-	state  state
-	detail string
-	took   time.Duration
+	name    string
+	job     job
+	started time.Time // guarded by gate.mu, like ended
+	ended   bool
+	state   state
+	detail  string
+	took    time.Duration
 }
 
 // test runs every check on the target, or returns at once if the same files already passed.
@@ -56,6 +65,13 @@ func (g *gate) test(ctx context.Context, t target) error {
 		return fmt.Errorf("these checks only cover merges into %s, not %s", strings.Join(cfg.Bases, ", "), t.base)
 	}
 	needed, others := cfg.checksFor(t.base)
+	if len(g.only) > 0 {
+		// Asked for by name, so run them even if this base doesn't need them.
+		if needed, err = cfg.named(g.only); err != nil {
+			return err
+		}
+		others = nil
+	}
 	if len(needed) == 0 {
 		return fmt.Errorf("%s has no checks for merges into %s", configFile, t.base)
 	}
@@ -70,13 +86,20 @@ func (g *gate) test(ctx context.Context, t target) error {
 	if g.reuse(t, needed) { // whoever we waited for may have tested the same files
 		return nil
 	}
+	if sleep, err := stayAwake(); err != nil {
+		g.say("  can't keep this machine awake: %v", err)
+	} else {
+		defer sleep()
+	}
 	if err := sweep(g.store.runs()); err != nil {
 		return err
 	}
 	g.store.pruneLogs()
 	// From here an older pass no longer stands: a rerun that fails must not leave it behind.
-	if err := g.store.dropPass(g.repo.slug, t.tree); err != nil {
-		return err
+	if len(g.only) == 0 {
+		if err := g.store.dropPass(g.repo.slug, t.tree); err != nil {
+			return err
+		}
 	}
 
 	// Named each time, so that a mistyped branch can't quietly drop a check.
@@ -94,7 +117,14 @@ func (g *gate) test(ctx context.Context, t target) error {
 	took := time.Since(start).Round(time.Second)
 	if !allPassed(steps) {
 		g.say("failed in %s", took)
+		if err := g.store.dropPass(g.repo.slug, t.tree); err != nil {
+			return err
+		}
 		return errFailed
+	}
+	if len(g.only) > 0 {
+		g.say("passed in %s, but only %s. Run gate for the rest", took, strings.Join(needed, ", "))
+		return nil
 	}
 	p := pass{Head: t.head, Base: t.base + "@" + t.baseHead, At: time.Now().UTC(), Took: took.String(), Checked: needed}
 	if err := g.store.savePass(g.repo.slug, t.tree, p); err != nil {
@@ -107,7 +137,7 @@ func (g *gate) test(ctx context.Context, t target) error {
 // reuse accepts an earlier pass on the same files only if it ran every check needed now. A release
 // has the same files as the branch it comes from, and can need more.
 func (g *gate) reuse(t target, needed []string) bool {
-	if g.fresh {
+	if g.fresh || len(g.only) > 0 {
 		return false
 	}
 	p, ok := g.store.findPass(g.repo.slug, t.tree)
@@ -224,6 +254,7 @@ func (g *gate) runChecks(ctx context.Context, t target, cfg config, needed []str
 
 // runSteps starts steps in order, at most jobs at a time.
 func (g *gate) runSteps(ctx context.Context, steps []*step, jobs int) {
+	defer g.watch(steps)()
 	slots := make(chan struct{}, jobs)
 	var wg sync.WaitGroup
 	for _, s := range steps {
@@ -231,8 +262,14 @@ func (g *gate) runSteps(ctx context.Context, steps []*step, jobs int) {
 		wg.Go(func() {
 			defer func() { <-slots }()
 			start := time.Now()
+			g.mu.Lock()
+			s.started = start
+			g.mu.Unlock()
 			s.state, s.detail = execute(ctx, s.job)
 			s.took = time.Since(start).Round(100 * time.Millisecond)
+			g.mu.Lock()
+			s.ended = true
+			g.mu.Unlock()
 			g.report(s)
 		})
 	}
