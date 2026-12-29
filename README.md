@@ -14,11 +14,11 @@ Exit codes: `0` passed, `1` a check failed, `2` gate couldn't run, `130` stopped
 
 ## Install
 
-Needs Go, `git` and a logged-in `gh`. Postgres is only for repos that ask for it.
+Needs Go, `git` and a logged-in `gh`. Postgres and Redis are only for repos that ask for them.
 
 ```sh
 go build -o ~/.local/bin/gate .
-brew install postgresql@16   # don't start it; gate runs its own
+brew install postgresql@16 redis@8.2   # don't start them; gate runs its own
 ```
 
 ## Add a repo
@@ -26,7 +26,9 @@ brew install postgresql@16   # don't start it; gate runs its own
 Commit a `gate.toml`:
 
 ```toml
-base = "main"                    # default: GitHub's default branch
+base = "dev"                     # default: GitHub's default branch
+bases = ["dev"]                  # refuse merges into any other branch. Default: any
+node = "24"                      # only if the repo has no .node-version or .nvmrc
 jobs = 2                         # checks and shards at a time, in this order. Default: one per core
 
 [setup]                          # runs first, in the clean copy
@@ -34,8 +36,10 @@ run = "uv venv -q --python 3.12 && uv pip install -q -r requirements.txt"
 
 [services]
 postgres = "16"                  # empty server, one database per check and shard
+redis = "8"                      # one empty server per check and shard
 
 [env]                            # ${PGHOST} ${PGPORT} ${PGUSER} ${PGDATABASE} come from gate
+                                 # with Redis: ${REDIS_HOST} ${REDIS_PORT}
 TEST_DATABASE_URL = "postgresql+asyncpg://${PGUSER}@${PGHOST}:${PGPORT}/${PGDATABASE}"
 
 [checks.test]                    # as many as you like

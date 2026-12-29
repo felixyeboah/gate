@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,8 @@ const configFile = "gate.toml"
 
 type config struct {
 	Base     string            `toml:"base"`
+	Bases    []string          `toml:"bases"`
+	Node     string            `toml:"node"`
 	Jobs     int               `toml:"jobs"`
 	Setup    command           `toml:"setup"`
 	Services services          `toml:"services"`
@@ -33,6 +36,7 @@ type command struct {
 
 type services struct {
 	Postgres string `toml:"postgres"`
+	Redis    string `toml:"redis"`
 }
 
 type check struct {
@@ -60,8 +64,8 @@ func (d *duration) UnmarshalText(text []byte) error {
 const defaultTimeout = duration(20 * time.Minute)
 
 var (
-	checkName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
-	pgVersion = regexp.MustCompile(`^[0-9]+$`)
+	checkName    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	majorVersion = regexp.MustCompile(`^[0-9]+$`)
 )
 
 func loadConfig(path string) (config, error) {
@@ -73,6 +77,11 @@ func loadConfig(path string) (config, error) {
 		return config{}, err
 	}
 	return parseConfig(string(data))
+}
+
+// covers says whether these checks are enough for a merge into base.
+func (c config) covers(base string) bool {
+	return len(c.Bases) == 0 || slices.Contains(c.Bases, base)
 }
 
 // parseConfig is strict: a misspelled key could otherwise drop a check without anyone noticing.
@@ -105,8 +114,19 @@ func parseConfig(text string) (config, error) {
 	if len(c.Checks) == 0 {
 		return fail("no [checks.<name>]")
 	}
-	if c.Services.Postgres != "" && !pgVersion.MatchString(c.Services.Postgres) {
-		return fail("services.postgres must be a major version, such as \"16\"")
+	for name, version := range map[string]string{"postgres": c.Services.Postgres, "redis": c.Services.Redis} {
+		if meta.IsDefined("services", name) && !majorVersion.MatchString(version) {
+			return fail("services.%s must be a major version, such as \"16\"", name)
+		}
+	}
+	if meta.IsDefined("node") && !nodeVersion.MatchString(c.Node) {
+		return fail("node must be a number, such as \"24\"")
+	}
+	if meta.IsDefined("bases") && len(c.Bases) == 0 {
+		return fail("bases is empty")
+	}
+	if c.Base != "" && !c.covers(c.Base) {
+		return fail("base %q isn't in bases", c.Base)
 	}
 	switch c.Merge.Method {
 	case "":

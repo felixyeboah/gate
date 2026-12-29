@@ -31,6 +31,10 @@ func TestStrictConfig(t *testing.T) {
 		"unknown merge method":   "[merge]\nmethod = 'fast'\n[checks.a]\nrun = 'true'",
 		"check called setup":     "[checks.setup]\nrun = 'true'",
 		"postgres minor version": "[services]\npostgres = '16.1'\n[checks.a]\nrun = 'true'",
+		"empty redis version":    "[services]\nredis = ''\n[checks.a]\nrun = 'true'",
+		"vague node":             "node = 'lts'\n[checks.a]\nrun = 'true'",
+		"empty bases":            "bases = []\n[checks.a]\nrun = 'true'",
+		"base outside bases":     "base = 'dev'\nbases = ['main']\n[checks.a]\nrun = 'true'",
 	} {
 		if _, err := parseConfig(text); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -392,9 +396,55 @@ URL = "postgresql://${PGUSER}@${PGHOST}:${PGPORT}/${PGDATABASE}"
 shards = 3
 run = '''
 test -z "${DATABASE_URL:-}"
+[[ "$PGDATABASE" == *_test ]]
 `+bin+`/psql "$URL" -v ON_ERROR_STOP=1 -c "create table only_one_shard_can_make_this (id int)" # {shard}
 '''`)
 	p.expect(0)
+}
+
+func TestEachShardGetsItsOwnRedis(t *testing.T) {
+	bin, err := findRedis("8")
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("REDIS_ADDR", "production:6379")
+	t.Setenv("HOME", t.TempDir())
+	p := newProject(t, `[services]
+redis = "8"
+[env]
+ADDR = "${REDIS_HOST}:${REDIS_PORT}"
+[checks.a]
+shards = 3
+run = '''
+test -z "${REDIS_ADDR:-}"
+test "$(`+bin+`/redis-cli -u "redis://$ADDR" incr only_one_shard_can_add_this)" = 1 # {shard}
+echo "$REDIS_PORT" >> "$HOME/ports"
+'''`)
+	p.expect(0)
+	ports := strings.Fields(readPID(filepath.Join(os.Getenv("HOME"), "ports")))
+	if len(ports) != 3 {
+		t.Fatalf("ran on %v", ports)
+	}
+	for _, port := range ports {
+		if exec.Command(filepath.Join(bin, "redis-cli"), "-p", port, "ping").Run() == nil {
+			t.Errorf("Redis on %s is still running", port)
+		}
+	}
+}
+
+// A release can have the same files as the branch it comes from, so an earlier pass must not count.
+func TestRefusesBasesItDoesntCover(t *testing.T) {
+	p := newProject(t, "base = 'dev'\nbases = ['dev']\n[checks.a]\nrun = 'true'")
+	p.sh(p.dir, "git push -q origin main:dev")
+	p.commit("mine.txt", "x")
+	p.expect(0)
+	p.asked()
+	contains(t, p.expect(2, "--base", "main"), "only cover merges into dev, not main")
+	p.openPR("")
+	contains(t, p.expect(2, "merge", "7"), "only cover merges into dev, not main")
+	if asked := p.asked(); strings.Contains(asked, "pr merge") || strings.Contains(asked, "state=") {
+		t.Fatalf("went ahead anyway:\n%s", asked)
+	}
 }
 
 func TestJobsRunInOrder(t *testing.T) {

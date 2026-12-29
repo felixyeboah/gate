@@ -14,8 +14,9 @@ import (
 
 var nodeVersion = regexp.MustCompile(`^v?(\d+(?:\.\d+){0,2})$`)
 
-// wantedNode reads the version a repo already declares, so gate.toml doesn't repeat it.
-func wantedNode(src string) (string, error) {
+// wantedNode reads the version a repo already declares. gate.toml is for repos where such a file
+// would also change what their host builds with.
+func wantedNode(src, configured string) (string, error) {
 	for _, name := range []string{".node-version", ".nvmrc"} {
 		data, err := os.ReadFile(filepath.Join(src, name))
 		if errors.Is(err, os.ErrNotExist) {
@@ -29,9 +30,12 @@ func wantedNode(src string) (string, error) {
 		if m == nil {
 			return "", fmt.Errorf("%s says %q. gate needs a number, such as 24", name, text)
 		}
+		if configured != "" {
+			return "", fmt.Errorf("%s and %s both set the Node version. Keep one", configFile, name)
+		}
 		return m[1], nil
 	}
-	return "", nil
+	return strings.TrimPrefix(configured, "v"), nil
 }
 
 // findNode returns the folder and version of the newest installed Node that fits.
