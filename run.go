@@ -45,6 +45,12 @@ type step struct {
 // test runs every check on the target, or returns at once if the same files already passed.
 func (g *gate) test(ctx context.Context, t target) error {
 	g.say("%s  %s", g.repo.slug, t)
+	// Before looking for a pass: a release can have the very files that passed for another branch.
+	if cfg, found, err := g.repo.configAt(ctx, t.tree); err != nil {
+		return err
+	} else if found && !cfg.covers(t.base) {
+		return fmt.Errorf("these checks only cover merges into %s, not %s", strings.Join(cfg.Bases, ", "), t.base)
+	}
 	if g.reuse(t) {
 		return nil
 	}
@@ -143,7 +149,7 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 	steps = append(steps, checks...)
 
 	path := os.Getenv("PATH")
-	if want, err := wantedNode(src); err != nil {
+	if want, err := wantedNode(src, cfg.Node); err != nil {
 		return nil, err
 	} else if want != "" {
 		dir, version, err := findNode(want)
@@ -168,11 +174,20 @@ func (g *gate) runChecks(ctx context.Context, t target) (steps []*step, err erro
 		env := checkEnv(tmp)
 		env["PATH"] = path
 		if pg != nil {
-			database := "gate_" + strconv.Itoa(i)
+			// Test suites often refuse a database whose name doesn't end like this.
+			database := "gate_" + strconv.Itoa(i) + "_test"
 			if err := pg.createDatabase(ctx, database); err != nil {
 				return nil, err
 			}
 			maps.Copy(env, pg.env(database))
+		}
+		if cfg.Services.Redis != "" {
+			r, err := startRedis(ctx, cfg.Services.Redis, runDir, logDir, i)
+			if err != nil {
+				return nil, err
+			}
+			defer r.stop()
+			maps.Copy(env, map[string]string{"REDIS_HOST": "127.0.0.1", "REDIS_PORT": r.port})
 		}
 		if err := addEnv(env, cfg.Env); err != nil {
 			return nil, err

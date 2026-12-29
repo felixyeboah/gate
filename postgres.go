@@ -2,23 +2,18 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 type postgres struct {
+	*server
 	bin  string
 	port string
-	cmd  *exec.Cmd
-	done chan struct{}
 }
 
 func findPostgres(version string) (string, error) {
@@ -53,12 +48,6 @@ func startPostgres(ctx context.Context, version, runDir, logDir string) (*postgr
 	if out, err := initdb.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("creating the database: %w\n%s", err, out)
 	}
-	log, err := os.Create(filepath.Join(logDir, "postgres.log"))
-	if err != nil {
-		return nil, err
-	}
-	defer log.Close()
-
 	port, err := freePort()
 	if err != nil {
 		return nil, err
@@ -71,34 +60,14 @@ func startPostgres(ctx context.Context, version, runDir, logDir string) (*postgr
 	} {
 		args = append(args, "-c", s)
 	}
-	p := &postgres{bin: bin, port: port, done: make(chan struct{})}
-	if p.cmd, err = start(runDir, runDir, postgresEnv(), log, args...); err != nil {
+	// SIGTERM would wait for open connections to close.
+	srv, err := startServer(ctx, "Postgres", runDir, filepath.Join(logDir, "postgres.log"), postgresEnv(), syscall.SIGINT, func(int) bool {
+		return exec.Command(filepath.Join(bin, "pg_isready"), "-q", "-h", "127.0.0.1", "-p", port).Run() == nil
+	}, args...)
+	if err != nil {
 		return nil, err
 	}
-	go func() { p.cmd.Wait(); close(p.done) }()
-	if err := p.waitReady(ctx); err != nil {
-		p.stop()
-		return nil, fmt.Errorf("%w (log: %s)", err, log.Name())
-	}
-	return p, nil
-}
-
-func (p *postgres) waitReady(ctx context.Context) error {
-	deadline := time.After(30 * time.Second)
-	for {
-		if exec.Command(filepath.Join(p.bin, "pg_isready"), "-q", "-h", "127.0.0.1", "-p", p.port).Run() == nil {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-p.done:
-			return errors.New("Postgres stopped while starting")
-		case <-deadline:
-			return errors.New("Postgres didn't start in 30s")
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
+	return &postgres{server: srv, bin: bin, port: port}, nil
 }
 
 func (p *postgres) createDatabase(ctx context.Context, name string) error {
@@ -114,31 +83,9 @@ func (p *postgres) env(database string) map[string]string {
 	return map[string]string{"PGHOST": "127.0.0.1", "PGPORT": p.port, "PGUSER": "postgres", "PGDATABASE": database}
 }
 
-// stop asks for a fast shutdown, then insists.
-func (p *postgres) stop() {
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGKILL} {
-		p.cmd.Process.Signal(sig)
-		select {
-		case <-p.done:
-			return
-		case <-time.After(stopGrace):
-		}
-	}
-	<-p.done
-}
-
 // postgresEnv leaves out any PG* variable from the shell, which could point these tools elsewhere.
 func postgresEnv() map[string]string {
 	env := checkEnv(os.TempDir())
 	env["LC_ALL"] = "en_US.UTF-8"
 	return env
-}
-
-func freePort() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	defer l.Close()
-	return strconv.Itoa(l.Addr().(*net.TCPAddr).Port), nil
 }

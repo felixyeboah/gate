@@ -25,6 +25,7 @@ run = 'test "$(node --version) $(cat setup.txt)" = "v%s v%s"'`
 		{".node-version", "904", "904.10.0"},
 		{".nvmrc", "v904.9", "904.9.1"},
 		{".node-version", "904.2.0\n", "904.2.0"},
+		{"gate.toml", "904.9", "904.9.1"},
 	} {
 		t.Run(c.want, func(t *testing.T) {
 			p := newProject(t, fmt.Sprintf(config, c.get, c.get))
@@ -36,7 +37,11 @@ run = 'test "$(node --version) $(cat setup.txt)" = "v%s v%s"'`
 			}
 			fakeNode(t, filepath.Join(home, "first"), "905.0.0")
 			t.Setenv("PATH", filepath.Join(home, "first")+":"+os.Getenv("PATH"))
-			p.commit(c.file, c.want)
+			if c.file == "gate.toml" {
+				p.commit(c.file, fmt.Sprintf("node = %q\n"+config, c.want, c.get, c.get))
+			} else {
+				p.commit(c.file, c.want)
+			}
 			contains(t, p.expect(0), "node "+c.get)
 		})
 	}
@@ -48,6 +53,12 @@ func TestMissingOrVagueNodeIsAnError(t *testing.T) {
 		p.commit(".nvmrc", want+"\n")
 		contains(t, p.expect(2), message)
 	}
+}
+
+func TestTwoNodeVersionsIsAnError(t *testing.T) {
+	p := newProject(t, "node = '24'\n[checks.a]\nrun = 'true'")
+	p.commit(".nvmrc", "22\n")
+	contains(t, p.expect(2), "both set the Node version")
 }
 
 func TestChecksDontShareAFolder(t *testing.T) {
