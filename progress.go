@@ -37,11 +37,13 @@ func terminalWidth(out io.Writer) func() int {
 // watch keeps saying what's running until the returned func is called: on one line that updates in
 // place in a terminal, and now and then as a new line anywhere else.
 func (g *gate) watch(steps []*step) (stop func()) {
-	every := progressEvery
+	every, start := progressEvery, time.Now()
 	if g.width != nil {
 		every = time.Second
+		g.mu.Lock()
+		g.steps, g.since = steps, start
+		g.mu.Unlock()
 	}
-	start := time.Now()
 	quit, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -54,11 +56,9 @@ func (g *gate) watch(steps []*step) (stop func()) {
 			case <-tick.C:
 			}
 			g.mu.Lock()
-			line := running(steps, time.Since(start))
 			if g.width != nil {
-				g.live = fit(line, g.width()-1)
-				fmt.Fprint(g.out, clearLine+g.live)
-			} else if line != "" {
+				g.draw()
+			} else if line := running(steps, time.Since(start)); line != "" {
 				fmt.Fprintln(g.out, line)
 			}
 			g.mu.Unlock()
@@ -69,11 +69,16 @@ func (g *gate) watch(steps []*step) (stop func()) {
 		<-done
 		g.mu.Lock()
 		defer g.mu.Unlock()
-		if g.live != "" {
+		if g.steps != nil {
 			fmt.Fprint(g.out, clearLine)
-			g.live = ""
+			g.steps = nil
 		}
 	}
+}
+
+// draw writes the terminal's line over the last one. The caller holds the lock.
+func (g *gate) draw() {
+	fmt.Fprint(g.out, clearLine+fit(running(g.steps, time.Since(g.since)), g.width()-1))
 }
 
 // running describes the steps under way. The caller holds the lock.

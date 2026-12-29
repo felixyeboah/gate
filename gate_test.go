@@ -702,13 +702,17 @@ func TestSaysWhatsRunning(t *testing.T) {
 func TestLiveLineIsCleared(t *testing.T) {
 	var out bytes.Buffer
 	g := &gate{out: &out, width: func() int { return 24 }}
-	steps := []*step{{name: "a-check-with-a-long-name", started: time.Now()}, {name: "waiting"}}
+	steps := []*step{{name: "a-check-with-a-long-name", started: time.Now()}, {name: "quick", started: time.Now()}}
 	stop := g.watch(steps)
-	waitFor(t, "the line", func() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.live != "" })
-	g.say("  ✓ other")
+	waitFor(t, "the line", func() bool { g.mu.Lock(); defer g.mu.Unlock(); return out.Len() > 0 })
+	g.mu.Lock()
+	steps[0].ended = true
+	g.mu.Unlock()
+	g.say("  ✓ a-check")
 	stop()
 	got := out.String()
-	contains(t, got, clearLine+"  ✓ other\n  … 1s  a-check-with")
+	contains(t, got, clearLine+"  … 1s  a-check-with")
+	contains(t, got, clearLine+"  ✓ a-check\n"+clearLine+"  … 1s  quick 1s") // the finished one is gone
 	if !strings.HasSuffix(got, clearLine) {
 		t.Errorf("left the line behind: %q", got)
 	}

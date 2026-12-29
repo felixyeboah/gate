@@ -28,17 +28,19 @@ type gate struct {
 	mu    sync.Mutex
 	out   io.Writer
 	width func() int // the terminal's width, or nil if out isn't a terminal
-	live  string     // the line saying what's running, if one is showing
+	steps []*step    // what the line in the terminal is about, while there is one
+	since time.Time
 }
 
 func (g *gate) say(format string, args ...any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.live != "" {
-		fmt.Fprint(g.out, clearLine)
+	if g.steps == nil {
+		fmt.Fprintf(g.out, format+"\n", args...)
+		return
 	}
-	fmt.Fprintf(g.out, format+"\n", args...)
-	fmt.Fprint(g.out, g.live)
+	fmt.Fprintf(g.out, clearLine+format+"\n", args...)
+	g.draw()
 }
 
 type step struct {
