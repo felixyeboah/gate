@@ -349,6 +349,7 @@ A failed check prints its last 40 lines and the path of its full log.
 | `these checks only cover merges into dev, not main` | `bases` at the top of `gate.toml` leaves that branch out. |
 | `checks.test.files matches nothing` | Fix the pattern. It starts at the top of the repo and sees only committed files. |
 | `env.X uses ${Y}, which gate doesn't provide` | Use a name from [the list](#what-a-check-can-use), or add the service. |
+| `other work was using 60% of this machine's processor` | If a check ran out of time, run `gate` again when the machine is quieter, before you look for a bug. |
 | `no result after 20m0s` | Raise `timeout`, add `shards`, or look in the log for where it stuck. |
 | `Postgres 16 isn't installed`, `Redis 8 isn't installed` | Install that version. Don't start it. |
 | `Node 24 isn't installed` | `nvm install 24`, or the same in your version manager. |
@@ -365,7 +366,7 @@ If a check passes in your folder but not in `gate`, it probably needs a file tha
 - **Trust:** checks can read your home folder, so only run code you trust.
 - **System:** checks run on your machine's system. A Mac won't show a problem that only happens on Linux.
 - **Merging elsewhere:** the Merge button on GitHub still works on a red PR, unless the branch's rules require the `gate` status.
-- **Load:** other heavy work slows a run, and can push a check past its timeout.
+- **Load:** other heavy work slows a run, and can push a check past its timeout. When a check fails, `gate` says so if other work used 30% or more of the processor meanwhile. It can't tell whether that was the cause, and it misses checks that end within a few seconds. On Linux the figure is rougher.
 - **Sleep:** closing a laptop's lid still puts it to sleep. On Linux, `gate` doesn't prevent sleep at all.
 - **Submodules:** they aren't fetched. A check that needs one has to fetch it.
 - **Leftovers:** a process that moves itself to a new session (`setsid`) can outlive its check.
@@ -386,6 +387,7 @@ gate pr          # gate tests itself
 | `run.go` | The run itself: setup, checks, shards, output |
 | `process.go` | Starting, timing out and stopping commands |
 | `progress.go` | The line that says what's running |
+| `load.go` | Measuring what else the machine was doing |
 | `awake_darwin.go`, `awake_other.go` | Keeping the machine awake |
 | `server.go`, `postgres.go`, `redis.go` | Temporary services |
 | `node.go` | Finding the right Node |

@@ -722,3 +722,114 @@ func TestLiveLineIsCleared(t *testing.T) {
 		}
 	}
 }
+
+func TestOtherWorkLeavesOutGatesOwn(t *testing.T) {
+	groups := map[int]bool{}
+	first := `
+  1     0     1   0.0 /sbin/launchd
+ 50     1    50  10.0 -zsh
+100    50    50  90.0 gate
+101   100   101 100.0 /bin/bash
+102   101   101 100.0 node
+103   102   103 100.0 /opt/homebrew/bin/node
+200     1   200  80.0 /Applications/Some App.app/Contents/MacOS/Some App
+201    50    50  40.0 node`
+	want := map[string]float64{"launchd": 0, "-zsh": 0.025, "Some App": 0.2, "node": 0.1}
+	if got := otherWork(first, 100, groups, 4); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	// 101 and 102 have ended, which hands their children to launchd.
+	later := `
+100    50    50  90.0 gate
+103     1   103 100.0 node
+104     1   101 100.0 node
+105   104   105 100.0 node
+201    50    50  40.0 node
+not a process`
+	if got, want := otherWork(later, 100, groups, 4), map[string]float64{"node": 0.1}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestReadsRealProcesses(t *testing.T) {
+	list := listProcesses()
+	for line := range strings.Lines(list) {
+		if p, ok := parseProcess(line); ok && p.pid == os.Getpid() {
+			return
+		}
+	}
+	t.Errorf("this test isn't in:\n%s", list)
+}
+
+func TestSaysWhenOtherWorkWasHeavy(t *testing.T) {
+	oldEvery, oldList := loadEvery, listProcesses
+	t.Cleanup(func() { loadEvery, listProcesses = oldEvery, oldList })
+	loadEvery = 50 * time.Millisecond
+	busy := func(share float64) {
+		cpu := share * 100 * float64(runtime.NumCPU())
+		listProcesses = func() string {
+			return fmt.Sprintf("1 0 1 %.1f /usr/bin/compile\n2 0 2 %.1f node\n3 0 3 0.1 idle\n", cpu*3/4, cpu/4)
+		}
+	}
+	const warning = "other work was using"
+	p := newProject(t, "[checks.a]\nrun = 'sleep 0.5; test ! -e broken'")
+
+	busy(0.6)
+	if out := p.expect(0); strings.Contains(out, warning) {
+		t.Errorf("warned about a pass:\n%s", out)
+	}
+	p.commit("broken", "")
+	contains(t, p.expect(1), "\n"+warning+" 60% of this machine's processor, most of all compile and node. ")
+	busy(0.2)
+	if out := p.expect(1); strings.Contains(out, warning) {
+		t.Errorf("warned about light work:\n%s", out)
+	}
+}
+
+// Only what was going on during the check that failed counts.
+func TestOverloadLooksAtTheFailedCheck(t *testing.T) {
+	start := time.Now()
+	samples := []sample{
+		{start.Add(1 * time.Second), map[string]float64{"node": 0.9}},
+		{start.Add(11 * time.Second), map[string]float64{"node": 0.1}},
+	}
+	early := &step{started: start, took: 5 * time.Second, state: passed}
+	late := &step{started: start.Add(10 * time.Second), took: 5 * time.Second, state: failed}
+	never := &step{state: unfinished}
+	if got := overload([]*step{early, late, never}, samples); got != "" {
+		t.Errorf("blamed another check's load: %s", got)
+	}
+	early.state = timedOut
+	contains(t, overload([]*step{early, late, never}, samples), "90%")
+}
+
+// The same with real processes: a check's child counts as gate's even after its own parent ended.
+func TestOrphansOfACheckAreGatesOwn(t *testing.T) {
+	dir := t.TempDir()
+	const name = "gate-test-orphan"
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		execute(ctx, job{
+			run: "cd /; ln -s /bin/sleep $TMPDIR/" + name + "; ($TMPDIR/" + name + " 60 &); sleep 60",
+			dir: dir, env: checkEnv(dir), log: filepath.Join(dir, "log"), timeout: time.Minute, runDir: dir,
+		})
+	}()
+	defer func() { cancel(); <-done }()
+	var list string
+	waitFor(t, "an orphan", func() bool {
+		list = listProcesses()
+		for line := range strings.Lines(list) {
+			if p, ok := parseProcess(line); ok && p.name == name && p.parent == 1 {
+				return true
+			}
+		}
+		return false
+	})
+	for program := range otherWork(list, os.Getpid(), map[int]bool{}, 1) {
+		if program == name {
+			t.Error("counted a check's own process as other work")
+		}
+	}
+}
