@@ -125,7 +125,8 @@ func newer(a, b string) string {
 	return b
 }
 
-// reportWorkflows lists the commands GitHub runs that config doesn't have, for someone to decide on.
+// reportWorkflows lists the commands and variables GitHub has that config doesn't, for someone to
+// decide on.
 func (g *gate) reportWorkflows(flows []workflow, config string) {
 	var b strings.Builder
 	for _, w := range flows {
@@ -142,8 +143,42 @@ func (g *gate) reportWorkflows(flows []workflow, config string) {
 		}
 	}
 	if b.Len() > 0 {
-		g.say("GitHub Actions also runs these on pull requests. Add the ones that check something:\n%s", b.String())
+		g.say("GitHub Actions also runs these on pull requests. Add the ones that check something or prepare for it:\n%s", b.String())
 	}
+	if names := missingEnv(flows, config); len(names) > 0 {
+		g.say("GitHub Actions also sets these. If a check needs one, give it a test value in [env], never a real secret:\n\n  %s\n", strings.Join(names, "\n  "))
+	}
+}
+
+func missingEnv(flows []workflow, config string) []string {
+	c, _ := parseConfig(config) // empty if there's none
+	missing := map[string]bool{}
+	for _, w := range flows {
+		envs := []map[string]any{w.Env}
+		for _, job := range w.Jobs {
+			envs = append(envs, job.Env)
+			for _, step := range job.Steps {
+				if step.Run != "" {
+					envs = append(envs, step.Env)
+				}
+			}
+		}
+		for _, env := range envs {
+			for name, value := range env {
+				if _, ok := c.Env[name]; !ok {
+					missing[name] = missing[name] || strings.Contains(fmt.Sprint(value), "secrets.")
+				}
+			}
+		}
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(missing)) {
+		if missing[name] {
+			name += " (a secret there)"
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 func configured(text string) []string {

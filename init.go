@@ -87,7 +87,10 @@ func (g *gate) writeConfig(file string) error {
 		g.say("told coding agents about gate in %s", name)
 	}
 	g.reportWorkflows(flows, text)
-	g.say("next: read %s, commit it on a branch and run gate", configFile)
+	if f.postgres != "" {
+		g.say("every check starts with an empty database, so migrate it in the check that needs it, before its tests\n")
+	}
+	g.say("next: read %s, commit %s on a branch and run gate", configFile, strings.Join(append([]string{configFile}, rules...), " and "))
 	return nil
 }
 

@@ -14,6 +14,8 @@ git --version; gh auth status; git remote get-url origin
 
 If `gh` isn't logged in, ask the user to run `gh auth login`. You can't do that for them.
 
+If the tests need Postgres or Redis, check that the version CI uses is installed (`brew list --versions`, or `postgres --version` and `redis-server --version`). It doesn't have to be running. If it's missing, ask the user before you install it.
+
 ## 2. Install gate
 
 ```sh
@@ -25,18 +27,25 @@ It goes in `~/.local/bin`. If that isn't on the `PATH`, call it as `~/.local/bin
 
 ## 3. Write gate.toml
 
-Start from the default branch, without disturbing uncommitted work. If there is any, use a new worktree.
+If `git status --short` prints nothing, start a branch in this folder:
 
 ```sh
 git fetch origin && git remote set-head origin --auto
 git switch --no-track -c add-gate origin/HEAD
-gate init
 ```
 
-`gate init` writes a first `gate.toml` and adds rules for coding agents to `AGENTS.md` or `CLAUDE.md`. It then lists what GitHub Actions runs that it didn't add. Finish the file:
+If it prints anything, leave the user's folder alone and work in a second one. At the end, tell them where it is and that `git worktree remove <folder>` deletes it.
 
-- **Go through that list.** Add every command that checks something. Skip the ones that install tools, wait for a database, upload results or deploy.
-- **Read how the tests start.** If they need a database, set `[services]` and `[env]`. Checks see no variables from the shell and no `.env`, so put harmless test values in `[env]`. Never put a real secret there.
+```sh
+git fetch origin && git remote set-head origin --auto
+git worktree add --no-track -b add-gate ../<repo>-gate origin/HEAD && cd ../<repo>-gate
+```
+
+Then run `gate init`. It writes a first `gate.toml` and adds rules for coding agents to `AGENTS.md` or `CLAUDE.md`. It then lists the commands and variables GitHub Actions has that it didn't add. Finish the file:
+
+- **Go through that list.** Add every command that checks something, or that a check can't work without. Skip the ones that install tools, wait for a database, upload results or deploy.
+- **Put migrations and seeds in the check that needs them,** on the lines before its tests. Every check gets its own empty database, so they do nothing for it in `[setup]` or in a check of their own.
+- **Give the tests the variables they need.** They see nothing from the shell and no `.env`. Where CI uses a secret, read how the tests use it. If any value will do, such as a key that only signs test data, make one up in `[env]`. If it has to be real, leave that check out and tell the user. Never put a real secret in the file.
 - **If `gate init` couldn't tell how the repo is tested,** write the file from the README, the scripts and the workflows.
 
 Every setting is in [the README](https://github.com/felixyeboah/gate#gatetoml), with full examples for Python, Go and Node.
@@ -68,10 +77,13 @@ A run can take many minutes. Use a long timeout, or run it in the background. Fo
 gate pr --title "ci: run checks with gate" --body "Runs this repo's checks locally with gate. GitHub Actions is unchanged."
 ```
 
+Add to the body what the user should know, such as a check you left out.
+
 ## 6. Tell the user
 
 - The PR's address, and which checks run and how long they took.
 - Anything GitHub runs that `gate` doesn't, and why.
+- Every secret you replaced with a made-up value.
 - What they can choose next: merge with `gate merge <number>`, run `gate` before every push with `gate init --hook`, or [turn off GitHub Actions](https://github.com/felixyeboah/gate#moving-off-github-actions).
 
 From then on, follow the rules `gate init` added to the repo.

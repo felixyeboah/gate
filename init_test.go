@@ -162,7 +162,7 @@ func TestInitThenGate(t *testing.T) {
 	p.write("go.mod", "module x\n\ngo 1.27\n")
 	p.write("x.go", "package x\n")
 	os.MkdirAll(filepath.Join(p.dir, ".github", "workflows"), 0o755)
-	p.write(".github/workflows/ci.yml", "on: [pull_request]\njobs: {a: {steps: [{run: go vet ./...}, {run: 'make lint'}, {run: 'make docs'}]}}\n")
+	p.write(".github/workflows/ci.yml", "on: [pull_request]\nenv: {MODE: ci}\njobs: {a: {env: {KEY: '${{ secrets.KEY }}'}, steps: [{run: go vet ./...}, {run: 'make lint'}, {run: 'make docs'}]}}\n")
 	p.write("CLAUDE.md", "# Rules\n")
 	out := p.expect(0, "init")
 	contains(t, out, "  [checks.test]\n  run = \"go test ./...\"")
@@ -171,6 +171,8 @@ func TestInitThenGate(t *testing.T) {
 	if strings.Contains(out, "job a\n  go vet") {
 		t.Errorf("listed a command it already added:\n%s", out)
 	}
+	contains(t, out, "\n  KEY (a secret there)\n  MODE\n")
+	contains(t, out, "commit gate.toml and CLAUDE.md on a branch")
 	rules, _ := os.ReadFile(filepath.Join(p.dir, "CLAUDE.md"))
 	if want := "# Rules\n\n## Checks\n\n" + agentRules; string(rules) != want {
 		t.Errorf("CLAUDE.md is:\n%s", rules)
