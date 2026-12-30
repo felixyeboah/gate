@@ -73,8 +73,19 @@ Don't start either one. `gate` runs its own copies and stops them afterwards.
 | --- | --- | --- |
 | `--base <branch>` | `gate`, `gate pr` | Uses another base branch. |
 | `--fresh` | all three | Tests again, even if these files already passed. |
+| `--only <checks>` | `gate` | Runs just these checks, such as `lint,test`. |
 
 All three work from any folder or worktree of the repo, and leave your files as they are.
+
+### Fix one failing check
+
+```sh
+gate --only browser
+```
+
+- It runs the checks you name, even ones that are only for another branch.
+- It's never a pass: nothing goes to GitHub, and `gate pr` and `gate merge` still run everything.
+- If it fails, an earlier pass on the same files no longer counts.
 
 ### Open a PR
 
@@ -106,10 +117,10 @@ With `dev` as the working branch and `main` as production:
 
 ```sh
 gh pr create --head dev --base main --title "release: …" --body "…"
-caffeinate -i gate merge 40
+gate merge 40
 ```
 
-Give slow checks `bases = ["main"]` so they run only here. `caffeinate -i` keeps a Mac awake during a long run.
+Give slow checks `bases = ["main"]` so they run only here.
 
 ### Exit codes
 
@@ -308,6 +319,8 @@ flowchart TD
 ```
 
 - One run at a time on a machine. Others print who they're waiting for.
+- While checks run, a line shows which ones and for how long. Outside a terminal, `gate` prints it once a minute.
+- A Mac stays awake until the run ends, as long as its lid is open.
 - If one check fails, the others still finish, so you see every failure at once.
 - Copies share disk space with the original on a Mac, so a large `node_modules` costs little.
 - Stopping `gate` stops everything it started. If `gate` itself is killed, the next run clears what was left.
@@ -342,6 +355,7 @@ A failed check prints its last 40 lines and the path of its full log.
 | `waiting for owner/repo 1a2b3c4d` | Another run is going. This one starts when it ends. |
 | `#39 just changed. Try again` | Someone pushed as you ran it. |
 | `merged as …, but main changed in the last second` | It merged, with a change that wasn't tested alongside it. Pull the base branch and run `gate` there. |
+| `no check called "…"` | `--only` takes the names in `gate.toml`, with commas between them. |
 | `couldn't post the result to GitHub` | The result still stands. Check `gh auth status`. |
 
 If a check passes in your folder but not in `gate`, it probably needs a file that isn't committed, a variable from your shell, or a port something else is using.
@@ -352,7 +366,7 @@ If a check passes in your folder but not in `gate`, it probably needs a file tha
 - **System:** checks run on your machine's system. A Mac won't show a problem that only happens on Linux.
 - **Merging elsewhere:** the Merge button on GitHub still works on a red PR, unless the branch's rules require the `gate` status.
 - **Load:** other heavy work slows a run, and can push a check past its timeout.
-- **Sleep:** `gate` doesn't keep the machine awake.
+- **Sleep:** closing a laptop's lid still puts it to sleep. On Linux, `gate` doesn't prevent sleep at all.
 - **Submodules:** they aren't fetched. A check that needs one has to fetch it.
 - **Leftovers:** a process that moves itself to a new session (`setsid`) can outlive its check.
 - **Not built in:** scheduled jobs, deploys and stored secrets.
@@ -371,6 +385,8 @@ gate pr          # gate tests itself
 | `git.go` | Merging without a checkout, and the clean clone |
 | `run.go` | The run itself: setup, checks, shards, output |
 | `process.go` | Starting, timing out and stopping commands |
+| `progress.go` | The line that says what's running |
+| `awake_darwin.go`, `awake_other.go` | Keeping the machine awake |
 | `server.go`, `postgres.go`, `redis.go` | Temporary services |
 | `node.go` | Finding the right Node |
 | `store.go` | Passes, logs and the one-run-at-a-time lock |

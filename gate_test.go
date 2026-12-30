@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -634,4 +635,90 @@ func TestMerge(t *testing.T) {
 		})
 	}
 	contains(t, newProject(t, config).expect(2, "merge"), "gate merge <number>")
+}
+
+func TestOnlyIsNeverAPass(t *testing.T) {
+	p := newProject(t, `
+[checks.a]
+run = "test ! -e bad.txt"
+[checks.b]
+run = "echo ran >> \"$HOME/b\""
+[checks.release]
+bases = ["production"]
+run = "true"`)
+	t.Setenv("HOME", t.TempDir())
+	out := p.expect(0, "--only", "release,a")
+	contains(t, out, "✓ a")
+	contains(t, out, "✓ release") // asked for by name, so it runs whatever the base
+	contains(t, out, "but only a, release")
+	if readPID(filepath.Join(os.Getenv("HOME"), "b")) != "" {
+		t.Error("ran a check nobody asked for")
+	}
+	if strings.Contains(p.asked(), "state=") {
+		t.Error("posted a result for part of the checks")
+	}
+	contains(t, p.expect(0), "✓ b") // nothing to reuse
+	contains(t, p.expect(0), "passed already")
+	contains(t, p.expect(0, "--only", "a"), "✓ a") // runs even so
+	contains(t, p.expect(0), "passed already")
+
+	contains(t, p.expect(2, "--only", "lint"), `no check called "lint". There's a, b, release`)
+	contains(t, p.expect(2, "pr", "--only", "a"), "needs every check")
+	contains(t, p.expect(2, "merge", "7", "--only", "a"), "needs every check")
+}
+
+func TestFailedOnlyRemovesOldPass(t *testing.T) {
+	p := newProject(t, "[checks.a]\nrun = 'test ! -e \"$HOME/broken\"'\n[checks.b]\nrun = 'true'")
+	t.Setenv("HOME", t.TempDir())
+	p.expect(0)
+	os.WriteFile(filepath.Join(os.Getenv("HOME"), "broken"), nil, 0o600)
+	p.expect(1, "--only", "a")
+	contains(t, p.expect(1), "✗ a")
+}
+
+func TestKeepsTheMacAwake(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only on a Mac")
+	}
+	caffeinate := fmt.Sprintf("/usr/bin/caffeinate -i -w %d", os.Getpid())
+	newProject(t, "[checks.a]\nrun = 'ps -Axo command= | grep -xF \""+caffeinate+"\"'").expect(0)
+	if out, _ := exec.Command("ps", "-Axo", "command=").Output(); strings.Contains(string(out), caffeinate) {
+		t.Error("still keeping it awake")
+	}
+}
+
+func TestSaysWhatsRunning(t *testing.T) {
+	old := progressEvery
+	progressEvery = 100 * time.Millisecond
+	t.Cleanup(func() { progressEvery = old })
+	out := newProject(t, "jobs = 1\n[checks.slow]\nrun = 'sleep 1'\n[checks.next]\nrun = 'true'").expect(0)
+	contains(t, out, "slow 1s, 1 waiting\n")
+	if strings.Contains(out, clearLine) {
+		t.Error("moved the cursor in something that isn't a terminal")
+	}
+}
+
+// In a terminal the line is cleared before anything else is written, and never left behind.
+func TestLiveLineIsCleared(t *testing.T) {
+	var out bytes.Buffer
+	g := &gate{out: &out, width: func() int { return 24 }}
+	steps := []*step{{name: "a-check-with-a-long-name", started: time.Now()}, {name: "quick", started: time.Now()}}
+	stop := g.watch(steps)
+	waitFor(t, "the line", func() bool { g.mu.Lock(); defer g.mu.Unlock(); return out.Len() > 0 })
+	g.mu.Lock()
+	steps[0].ended = true
+	g.mu.Unlock()
+	g.say("  ✓ a-check")
+	stop()
+	got := out.String()
+	contains(t, got, clearLine+"  … 1s  a-check-with")
+	contains(t, got, clearLine+"  ✓ a-check\n"+clearLine+"  … 1s  quick 1s") // the finished one is gone
+	if !strings.HasSuffix(got, clearLine) {
+		t.Errorf("left the line behind: %q", got)
+	}
+	for _, line := range strings.FieldsFunc(got, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if n := len([]rune(strings.TrimPrefix(line, "\033[K"))); n >= 24 {
+			t.Errorf("%d characters would wrap: %q", n, line)
+		}
+	}
 }

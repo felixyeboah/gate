@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -20,6 +21,7 @@ gate merge <number>  merge a PR, only if it passes with the latest base
 
 --base <branch>      use another base branch (gate, gate pr)
 --fresh              test again even if these files already passed
+--only <checks>      run just these, such as lint,test. Never counts as a pass (gate)
 `
 
 func main() {
@@ -56,6 +58,7 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	flags.SetOutput(io.Discard)
 	fresh := flags.Bool("fresh", false, "")
 	base := flags.String("base", "", "")
+	only := flags.String("only", "", "")
 	var number string
 	var createArgs []string
 	switch command {
@@ -77,6 +80,9 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	if flags.NArg() > 0 {
 		return fmt.Errorf("don't know %q\n\n%s", flags.Arg(0), usage)
 	}
+	if command != "" && *only != "" {
+		return fmt.Errorf("gate %s needs every check, so it can't take --only", command)
+	}
 	if command == "merge" && (number == "" || *base != "") {
 		return errors.New("use: gate merge <number>")
 	}
@@ -93,7 +99,10 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	g := &gate{repo: r, store: s, fresh: *fresh, out: stdout}
+	g := &gate{repo: r, store: s, fresh: *fresh, out: stdout, width: terminalWidth(stdout)}
+	if *only != "" {
+		g.only = strings.Split(*only, ",")
+	}
 	switch command {
 	case "pr":
 		return g.pr(ctx, *base, createArgs)
@@ -107,6 +116,9 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	t, err := g.repo.merged(ctx, head, onto)
 	if err != nil {
 		return err
+	}
+	if len(g.only) > 0 {
+		return g.test(ctx, t)
 	}
 	return g.testAndPost(ctx, t)
 }
@@ -140,7 +152,7 @@ func ownFlags(args []string) (own, rest []string) {
 		switch args[i] {
 		case "--fresh", "-h", "--help":
 			own = append(own, args[i])
-		case "--base":
+		case "--base", "--only":
 			own = append(own, args[i:min(i+2, len(args))]...)
 			i++
 		default:

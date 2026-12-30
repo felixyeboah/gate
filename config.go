@@ -89,6 +89,22 @@ func (c config) checksFor(base string) (needed, others []string) {
 	return needed, others
 }
 
+// named returns the checks called names, in the order written.
+func (c config) named(names []string) ([]string, error) {
+	for _, name := range names {
+		if _, ok := c.Checks[name]; !ok {
+			return nil, fmt.Errorf("no check called %q. There's %s", name, strings.Join(c.order, ", "))
+		}
+	}
+	var found []string
+	for _, name := range c.order {
+		if slices.Contains(names, name) {
+			found = append(found, name)
+		}
+	}
+	return found, nil
+}
+
 // covers says whether these checks are enough for a merge into base.
 func (c config) covers(base string) bool {
 	return len(c.Bases) == 0 || slices.Contains(c.Bases, base)
