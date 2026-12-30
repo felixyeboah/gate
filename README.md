@@ -437,7 +437,7 @@ If a check passes in your folder but not in `gate`, it probably needs a file tha
 ## Limits
 
 - **Trust:** checks can read your home folder, so only run code you trust. Read a stranger's change before you test it.
-- **System:** macOS and Linux, not Windows. `gate` is used every day on a Mac, and hardly tested on Linux. Checks run on your machine's system, so a Mac won't show a problem that only happens on Linux.
+- **System:** macOS and Linux, not Windows. Its own tests pass on both, but it's used every day only on a Mac. Checks run on your machine's system, so a Mac won't show a problem that only happens on Linux.
 - **Merging elsewhere:** the Merge button on GitHub still works on a red PR, unless the branch's rules require the `gate` status.
 - **Load:** other heavy work slows a run, and can push a check past its timeout. When a check fails, `gate` says so if other work used 30% or more of the processor meanwhile. It can't tell whether that was the cause, and it misses checks that end within a few seconds. On Linux the figure is rougher.
 - **Sleep:** closing a laptop's lid still puts it to sleep. On Linux, `gate` doesn't prevent sleep at all.
@@ -464,7 +464,7 @@ gate pr          # gate tests itself
 | `process.go` | Starting, timing out and stopping commands |
 | `progress.go` | The line that says what's running |
 | `load.go` | Measuring what else the machine was doing |
-| `awake_darwin.go`, `awake_other.go` | Keeping the machine awake |
+| `system_darwin.go`, `system_other.go` | What differs between macOS and Linux |
 | `server.go`, `postgres.go`, `redis.go` | Temporary services |
 | `node.go` | Finding the right Node |
 | `store.go` | Passes, logs and the one-run-at-a-time lock |
