@@ -1,6 +1,8 @@
 # gate
 
-Runs a repo's checks on your own machine, and merges only what passed. No GitHub Actions.
+`gate` is a command-line tool that runs a repo's tests, linters and builds on your own machine instead of on GitHub Actions. It pushes, opens or merges a pull request only if they all pass.
+
+You list the checks in one file, `gate.toml`. They can be any commands in any language, and `gate` can give them a temporary Postgres and Redis. It then tests your commit merged with the latest base branch, in a clean copy of the repo, and puts the result on the commit in GitHub.
 
 ```console
 $ gate --base main
@@ -13,53 +15,70 @@ Reevit-Platform/backend  1dae9ac1 + main@54d275fa
 passed in 2m6s
 ```
 
-- [Install](#install)
-- [Add a repo](#add-a-repo)
-- [Everyday use](#everyday-use)
-- [`gate.toml`](#gatetoml)
-- [What a check can use](#what-a-check-can-use)
-- [Examples](#examples)
-- [What a pass means](#what-a-pass-means)
-- [How a run works](#how-a-run-works)
-- [When something goes wrong](#when-something-goes-wrong)
-- [Limits](#limits)
-- [Working on gate](#working-on-gate)
+## Why use it
 
-## Install
+- **Less waiting.** There's no runner to wait for, and files that already passed aren't tested again.
+- **No Actions minutes.** Checks still run when Actions is down or blocked by billing.
+- **Safer merges.** What gets tested is the merged result. If the base branch moves during a run, `gate merge` tests again.
+- **Failures you can look into.** The logs, the tools and the code are all on your machine.
 
-| You need | For |
-| --- | --- |
-| Go 1.27.5 or later | building `gate` |
-| `git` 2.38 or later | every run |
-| [`gh`](https://cli.github.com), logged in | every command that talks to GitHub |
-| Postgres, Redis | only repos that ask for them |
+| Full set of checks | GitHub Actions | `gate` | |
+| --- | ---: | ---: | --- |
+| Reevit API, PR | 11m30s | 2m14s | 5.1× faster |
+| Reevit site, PR | 10m12s | 2m27s | 4.2× faster |
+| Miss Cookie, PR | 17m54s | 5m40s | 3.2× faster |
+| Reevit API, release | 5m12s | 2m06s | 2.5× faster |
+| Reevit site, release | 12m06s | 18m34s | 1.5× slower |
 
-```sh
-gh repo clone felixyeboah/gate && cd gate
-go build -o ~/.local/bin/gate .
-```
+The last one runs over 1,000 browser tests, which GitHub spreads over many machines.
 
-`~/.local/bin` has to be on your `PATH`. To update, pull and build again.
+<sub>December 2026. GitHub: median of the last 20 successful runs of each kind. `gate`: a 10-core M5 Mac with 24 GB, median of three runs for the Reevit PRs and one run for the rest. On Reevit, GitHub also ran a few small jobs that `gate` doesn't.</sub>
 
-```sh
-brew install postgresql@16 redis@8.2
-```
+`gate` runs on one machine and doesn't do scheduled jobs, deploys or stored secrets. See [Limits](#limits).
 
-Don't start either one. `gate` runs its own copies and stops them afterwards.
+## Contents
 
-## Add a repo
+- **Start:** [Quick start](#quick-start) · [Everyday use](#everyday-use) · [Moving off GitHub Actions](#moving-off-github-actions) · [With a coding agent](#with-a-coding-agent)
+- **Set up checks:** [`gate.toml`](#gatetoml) · [What a check can use](#what-a-check-can-use) · [Examples](#examples) · [Making a run faster](#making-a-run-faster)
+- **Understand it:** [What a pass means](#what-a-pass-means) · [How a run works](#how-a-run-works) · [When something goes wrong](#when-something-goes-wrong) · [Limits](#limits) · [Working on gate](#working-on-gate)
 
-1. Commit a `gate.toml` at the top of the repo. The smallest one is:
+## Quick start
+
+You need Go 1.27.5 or later, `git` 2.38 or later, and [`gh`](https://cli.github.com), logged in.
+
+1. Install `gate`. `~/.local/bin` has to be on your `PATH`.
+
+   ```sh
+   gh repo clone felixyeboah/gate && cd gate
+   go build -o ~/.local/bin/gate .
+   ```
+
+2. In the repo you want to check, make a branch and add a `gate.toml` at the top. The smallest one is:
 
    ```toml
    [checks.test]
    run = "go test ./..."
    ```
 
-2. Run `gate`. It tests commits, so commit first.
-3. When it passes, run `gate pr`.
+3. Commit it, because `gate` tests commits. Then run the checks:
 
-`gate` doesn't read or change `.github/workflows`. Both can run side by side until you turn Actions off.
+   ```sh
+   gate
+   ```
+
+4. When they pass, open the PR:
+
+   ```sh
+   gate pr
+   ```
+
+To update `gate`, pull and build again.
+
+If your checks need Postgres or Redis, install them but don't start them. `gate` runs its own copies and stops them afterwards.
+
+```sh
+brew install postgresql@16 redis@8.2
+```
 
 ## Everyday use
 
@@ -75,7 +94,7 @@ Don't start either one. `gate` runs its own copies and stops them afterwards.
 | `--fresh` | all three | Tests again, even if these files already passed. |
 | `--only <checks>` | `gate` | Runs just these checks, such as `lint,test`. |
 
-All three work from any folder or worktree of the repo, and leave your files as they are.
+All three work from any folder or worktree of the repo, and leave your files as they are. `gate --help` prints this list.
 
 ### Fix one failing check
 
@@ -130,6 +149,34 @@ Give slow checks `bases = ["main"]` so they run only here.
 | `1` | A check failed. |
 | `2` | `gate` couldn't do its job, such as a conflict or a mistake in `gate.toml`. |
 | `130` | You stopped it. |
+
+## Moving off GitHub Actions
+
+`gate` doesn't read or change `.github/workflows`, so you can run both and compare.
+
+1. Copy each command from the workflow's `run:` steps into a check in `gate.toml`. Leave out the steps that check out code, install tools or cache.
+2. Run both for a few PRs. If a check passes in only one of them, find out why before you go on.
+3. If the base branch's rules require checks from Actions, require the `gate` status instead. On a private repo, branch rules need a paid GitHub plan.
+4. Turn the workflow off with `gh workflow disable <name>`. `gh workflow enable <name>` brings it back.
+
+Keep the workflows that deploy, run on a schedule or need stored secrets.
+
+## With a coding agent
+
+Put this in the repo's `AGENTS.md` or `CLAUDE.md`:
+
+```md
+Run checks with `gate`, not GitHub Actions. It tests commits, so commit first.
+
+- To fix one failing check, use `gate --only <check>`. It never counts as a pass.
+- To open or update a PR, use `gate pr --title "…" --body-file <file>`.
+- To merge a PR, use `gate merge <number>`, and only when asked.
+- Exit code 1 means a check failed: read the log whose path it prints. 2 means `gate` couldn't run: read the message.
+- A run can take many minutes and wait for another one first. Don't stop it for being quiet.
+- If it says other work was using the processor and a check timed out, run it again before changing code.
+```
+
+Several agents can use `gate` at once, each in its own worktree. Their runs take turns.
 
 ## `gate.toml`
 
@@ -291,6 +338,15 @@ method = "squash"
 into.main = "merge"
 ```
 
+## Making a run faster
+
+- **Install once.** Put installs in `[setup]`. Every check starts from a copy of the result.
+- **Put the slowest check first.** Checks start in the order written, so a slow one at the end can leave the rest of the machine idle.
+- **Split slow checks, but not too far.** Every shard repeats the check's start-up. If a browser test needs a minute to build and start the app, eight shards spend eight minutes on that.
+- **Lower `jobs` if checks time out.** Many test tools already use every core, so running several at once can slow them all down.
+- **Keep release checks for releases.** Give them `bases = ["main"]`.
+- **Fix one thing at a time.** `gate --only <check>` skips the rest.
+
 ## What a pass means
 
 - **The merged result was tested.** `gate` tests your commit combined with the latest base, not the branch alone.
@@ -349,8 +405,8 @@ A failed check prints its last 40 lines and the path of its full log.
 | `these checks only cover merges into dev, not main` | `bases` at the top of `gate.toml` leaves that branch out. |
 | `checks.test.files matches nothing` | Fix the pattern. It starts at the top of the repo and sees only committed files. |
 | `env.X uses ${Y}, which gate doesn't provide` | Use a name from [the list](#what-a-check-can-use), or add the service. |
-| `other work was using 60% of this machine's processor` | If a check ran out of time, run `gate` again when the machine is quieter, before you look for a bug. |
 | `no result after 20m0s` | Raise `timeout`, add `shards`, or look in the log for where it stuck. |
+| `other work was using 60% of this machine's processor` | If a check ran out of time, run `gate` again when the machine is quieter, before you look for a bug. |
 | `Postgres 16 isn't installed`, `Redis 8 isn't installed` | Install that version. Don't start it. |
 | `Node 24 isn't installed` | `nvm install 24`, or the same in your version manager. |
 | `waiting for owner/repo 1a2b3c4d` | Another run is going. This one starts when it ends. |
