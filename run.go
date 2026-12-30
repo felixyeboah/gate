@@ -109,7 +109,9 @@ func (g *gate) test(ctx context.Context, t target) error {
 		g.say("  - %-12s only for %s", name, strings.Join(cfg.Checks[name].Bases, ", "))
 	}
 	start := time.Now()
+	stopLoad := watchLoad()
 	steps, err := g.runChecks(ctx, t, cfg, needed)
+	samples := stopLoad()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -119,6 +121,9 @@ func (g *gate) test(ctx context.Context, t target) error {
 	took := time.Since(start).Round(time.Second)
 	if !allPassed(steps) {
 		g.say("failed in %s", took)
+		if why := overload(steps, samples); why != "" {
+			g.say("%s", why)
+		}
 		if err := g.store.dropPass(g.repo.slug, t.tree); err != nil {
 			return err
 		}
