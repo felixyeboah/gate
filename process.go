@@ -30,7 +30,7 @@ const stopGrace = 5 * time.Second
 var inheritedEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"}
 
 func checkEnv(tmp string) map[string]string {
-	env := map[string]string{"CI": "true", "GATE": "true", "TMPDIR": tmp, "LANG": "en_US.UTF-8"}
+	env := map[string]string{"CI": "true", "GATE": "true", "TMPDIR": tmp, "LANG": utf8}
 	for _, k := range inheritedEnv {
 		if v := os.Getenv(k); v != "" {
 			env[k] = v

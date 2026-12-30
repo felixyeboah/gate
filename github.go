@@ -66,6 +66,7 @@ func (g *gate) pr(ctx context.Context, base string, createArgs []string) error {
 	if _, err := g.repo.run(ctx, "push", "--quiet", "origin", head+":refs/heads/"+branch); err != nil {
 		return err
 	}
+	g.say("pushed %s", branch)
 	if _, err := g.repo.run(ctx, "branch", "--quiet", "--set-upstream-to=origin/"+branch, branch); err != nil {
 		return err
 	}
@@ -78,7 +79,7 @@ func (g *gate) pr(ctx context.Context, base string, createArgs []string) error {
 		return err
 	}
 	if open != "" {
-		g.say("%s", open)
+		g.say("already open: %s", open)
 		return nil
 	}
 	if len(createArgs) == 0 {
@@ -88,7 +89,7 @@ func (g *gate) pr(ctx context.Context, base string, createArgs []string) error {
 	if err != nil {
 		return err
 	}
-	g.say("%s", url)
+	g.say("opened %s", url)
 	return nil
 }
 

@@ -43,7 +43,7 @@ func startPostgres(ctx context.Context, version, runDir, logDir string) (*postgr
 	}
 	data := filepath.Join(runDir, "postgres")
 	initdb := exec.CommandContext(ctx, filepath.Join(bin, "initdb"),
-		"-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--locale=en_US.UTF-8", "--no-sync")
+		"-D", data, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--locale="+utf8, "--no-sync")
 	initdb.Env = envList(postgresEnv())
 	if out, err := initdb.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("creating the database: %w\n%s", err, out)
@@ -86,6 +86,6 @@ func (p *postgres) env(database string) map[string]string {
 // postgresEnv leaves out any PG* variable from the shell, which could point these tools elsewhere.
 func postgresEnv() map[string]string {
 	env := checkEnv(os.TempDir())
-	env["LC_ALL"] = "en_US.UTF-8"
+	env["LC_ALL"] = utf8
 	return env
 }

@@ -6,7 +6,7 @@ You list the checks in one file, `gate.toml`. They can be any commands in any la
 
 ```console
 $ gate --base main
-Reevit-Platform/backend  1dae9ac1 + main@54d275fa
+acme/api  1dae9ac1 + main@54d275fa
   ✓ generated    14.9s
   ✓ alerts       20.9s
   ✓ vulnerabilities 41.7s
@@ -24,15 +24,15 @@ passed in 2m6s
 
 | Full set of checks | GitHub Actions | `gate` | |
 | --- | ---: | ---: | --- |
-| Reevit API, PR | 11m30s | 2m14s | 5.1× faster |
-| Reevit site, PR | 10m12s | 2m27s | 4.2× faster |
-| Miss Cookie, PR | 17m54s | 5m40s | 3.2× faster |
-| Reevit API, release | 5m12s | 2m06s | 2.5× faster |
-| Reevit site, release | 12m06s | 18m34s | 1.5× slower |
+| Go API, PR | 11m30s | 2m14s | 5.1× faster |
+| React site, PR | 10m12s | 2m27s | 4.2× faster |
+| Online shop, PR | 17m54s | 5m40s | 3.2× faster |
+| Go API, release | 5m12s | 2m06s | 2.5× faster |
+| React site, release | 12m06s | 18m34s | 1.5× slower |
 
 The last one runs over 1,000 browser tests, which GitHub spreads over many machines.
 
-<sub>December 2026. GitHub: median of the last 20 successful runs of each kind. `gate`: a 10-core M5 Mac with 24 GB, median of three runs for the Reevit PRs and one run for the rest. On Reevit, GitHub also ran a few small jobs that `gate` doesn't.</sub>
+<sub>Three private projects, December 2026. GitHub: median of the last 20 successful runs of each kind. `gate`: a 10-core M5 Mac with 24 GB, median of three runs for the first two rows and one run for the rest. For the API and the site, GitHub also ran a few small jobs that `gate` doesn't.</sub>
 
 `gate` runs on one machine and doesn't do scheduled jobs, deploys or stored secrets. See [Limits](#limits).
 
@@ -44,23 +44,33 @@ The last one runs over 1,000 browser tests, which GitHub spreads over many machi
 
 ## Quick start
 
-You need Go 1.27.5 or later, `git` 2.38 or later, and [`gh`](https://cli.github.com), logged in.
+You need macOS or Linux, `git` 2.38 or later, and [`gh`](https://cli.github.com), logged in.
 
-1. Install `gate`. `~/.local/bin` has to be on your `PATH`.
+### Let your coding agent do it
+
+Open the repo in your agent and say:
+
+```text
+Set up gate in this repo by following https://raw.githubusercontent.com/felixyeboah/gate/main/SETUP.md
+```
+
+It installs `gate`, works out the checks, gets them passing and opens a PR for you to look at. It leaves GitHub Actions on.
+
+### Do it yourself
+
+1. Install `gate`:
 
    ```sh
-   gh repo clone felixyeboah/gate && cd gate
-   go build -o ~/.local/bin/gate .
+   curl -fsSL https://raw.githubusercontent.com/felixyeboah/gate/main/install.sh | sh
    ```
 
-2. In the repo you want to check, make a branch and add a `gate.toml` at the top. The smallest one is:
+2. In the repo, make a branch and write a first `gate.toml`:
 
-   ```toml
-   [checks.test]
-   run = "go test ./..."
+   ```sh
+   gate init
    ```
 
-3. Commit it, because `gate` tests commits. Then run the checks:
+3. Read it, add what's missing and commit it, because `gate` tests commits. Then run the checks:
 
    ```sh
    gate
@@ -72,7 +82,7 @@ You need Go 1.27.5 or later, `git` 2.38 or later, and [`gh`](https://cli.github.
    gate pr
    ```
 
-To update `gate`, pull and build again.
+To update `gate`, run the install command again. With Go 1.27.5 or later, `go install github.com/felixyeboah/gate@latest` works too.
 
 If your checks need Postgres or Redis, install them but don't start them. `gate` runs its own copies and stops them afterwards.
 
@@ -84,6 +94,7 @@ brew install postgresql@16 redis@8.2
 
 | Command | What it does |
 | --- | --- |
+| `gate init` | Writes a first `gate.toml` from the repo's own files. |
 | `gate` | Tests the current commit, merged with its base branch. |
 | `gate pr` | Does the same. If it passes, pushes the branch and opens a PR. |
 | `gate merge 39` | Tests PR 39 with the latest base. If it passes, merges it. |
@@ -91,10 +102,25 @@ brew install postgresql@16 redis@8.2
 | Option | Works with | What it does |
 | --- | --- | --- |
 | `--base <branch>` | `gate`, `gate pr` | Uses another base branch. |
-| `--fresh` | all three | Tests again, even if these files already passed. |
+| `--fresh` | `gate`, `gate pr`, `gate merge` | Tests again, even if these files already passed. |
 | `--only <checks>` | `gate` | Runs just these checks, such as `lint,test`. |
+| `--hook` | `gate init` | Also runs `gate` before every `git push` from this clone. |
+| `--version` | `gate` | Prints the version. |
 
-All three work from any folder or worktree of the repo, and leave your files as they are. `gate --help` prints this list.
+They work from any folder or worktree of the repo. Only `gate init` changes your files. `gate --help` prints this list.
+
+### Set up a repo
+
+```sh
+gate init
+gate init --hook
+```
+
+- It reads `package.json`, `go.mod`, `Cargo.toml` and Python's `pyproject.toml` and `requirements.txt`, at the top of the repo or one folder down.
+- From GitHub workflows that run on pull requests, it takes the Postgres, Redis and Node versions and the database addresses. It then lists the commands it didn't add.
+- It adds [these rules](agents.md) for coding agents to `AGENTS.md` or `CLAUDE.md`.
+- It never changes an existing `gate.toml`. With `--hook`, it adds only the hook if there is one.
+- `git push --no-verify` skips the hook once.
 
 ### Fix one failing check
 
@@ -154,7 +180,7 @@ Give slow checks `bases = ["main"]` so they run only here.
 
 `gate` doesn't read or change `.github/workflows`, so you can run both and compare.
 
-1. Copy each command from the workflow's `run:` steps into a check in `gate.toml`. Leave out the steps that check out code, install tools or cache.
+1. Run `gate init`. Add the commands it lists that check something, and leave out the ones that install tools or upload results.
 2. Run both for a few PRs. If a check passes in only one of them, find out why before you go on.
 3. If the base branch's rules require checks from Actions, require the `gate` status instead. On a private repo, branch rules need a paid GitHub plan.
 4. Turn the workflow off with `gh workflow disable <name>`. `gh workflow enable <name>` brings it back.
@@ -163,18 +189,7 @@ Keep the workflows that deploy, run on a schedule or need stored secrets.
 
 ## With a coding agent
 
-Put this in the repo's `AGENTS.md` or `CLAUDE.md`:
-
-```md
-Run checks with `gate`, not GitHub Actions. It tests commits, so commit first.
-
-- To fix one failing check, use `gate --only <check>`. It never counts as a pass.
-- To open or update a PR, use `gate pr --title "…" --body-file <file>`.
-- To merge a PR, use `gate merge <number>`, and only when asked.
-- Exit code 1 means a check failed: read the log whose path it prints. 2 means `gate` couldn't run: read the message.
-- A run can take many minutes and wait for another one first. Don't stop it for being quiet.
-- If it says other work was using the processor and a check timed out, run it again before changing code.
-```
+`gate init` adds [a few rules](agents.md) to the repo, so that agents run `gate` before they open a PR and merge only when asked. With `gate init --hook`, the checks run on every push, even if an agent forgets.
 
 Several agents can use `gate` at once, each in its own worktree. Their runs take turns.
 
@@ -400,7 +415,9 @@ A failed check prints its last 40 lines and the path of its full log.
 | --- | --- |
 | `not testing 3 uncommitted files` | Commit them if they should be tested. |
 | `… conflicts with main in …` | Merge or rebase onto the base, fix the conflict and commit. |
-| `no gate.toml in the commit being tested` | Commit `gate.toml`. |
+| `no gate.toml in the commit being tested` | Run `gate init`, then commit `gate.toml`. |
+| `can't tell how this repo is tested` | Write `gate.toml` by hand, starting from [an example](#examples). |
+| `there's already a pre-push hook` | Add the line `gate` to that hook. |
 | `unknown key "…"` | Fix the spelling in `gate.toml`. |
 | `these checks only cover merges into dev, not main` | `bases` at the top of `gate.toml` leaves that branch out. |
 | `checks.test.files matches nothing` | Fix the pattern. It starts at the top of the repo and sees only committed files. |
@@ -419,8 +436,8 @@ If a check passes in your folder but not in `gate`, it probably needs a file tha
 
 ## Limits
 
-- **Trust:** checks can read your home folder, so only run code you trust.
-- **System:** checks run on your machine's system. A Mac won't show a problem that only happens on Linux.
+- **Trust:** checks can read your home folder, so only run code you trust. Read a stranger's change before you test it.
+- **System:** macOS and Linux, not Windows. Its own tests pass on both, but it's used every day only on a Mac. Checks run on your machine's system, so a Mac won't show a problem that only happens on Linux.
 - **Merging elsewhere:** the Merge button on GitHub still works on a red PR, unless the branch's rules require the `gate` status.
 - **Load:** other heavy work slows a run, and can push a check past its timeout. When a check fails, `gate` says so if other work used 30% or more of the processor meanwhile. It can't tell whether that was the cause, and it misses checks that end within a few seconds. On Linux the figure is rougher.
 - **Sleep:** closing a laptop's lid still puts it to sleep. On Linux, `gate` doesn't prevent sleep at all.
@@ -433,18 +450,21 @@ If a check passes in your folder but not in `gate`, it probably needs a file tha
 ```sh
 go test ./...    # needs Postgres 16 and Redis 8
 gate pr          # gate tests itself
+./release.sh v0.2.0    # from main, once it's merged
 ```
 
 | File | What's in it |
 | --- | --- |
 | `main.go` | Commands, options and exit codes |
 | `config.go` | Reading and checking `gate.toml` |
+| `init.go`, `workflow.go`, `agents.md` | `gate init` and what it reads from GitHub workflows |
+| `SETUP.md`, `install.sh` | What agents follow, and the installer |
 | `git.go` | Merging without a checkout, and the clean clone |
 | `run.go` | The run itself: setup, checks, shards, output |
 | `process.go` | Starting, timing out and stopping commands |
 | `progress.go` | The line that says what's running |
 | `load.go` | Measuring what else the machine was doing |
-| `awake_darwin.go`, `awake_other.go` | Keeping the machine awake |
+| `system_darwin.go`, `system_other.go` | What differs between macOS and Linux |
 | `server.go`, `postgres.go`, `redis.go` | Temporary services |
 | `node.go` | Finding the right Node |
 | `store.go` | Passes, logs and the one-run-at-a-time lock |
@@ -452,3 +472,7 @@ gate pr          # gate tests itself
 | `copy_darwin.go`, `copy_other.go` | Copying folders |
 
 If a change means older passes shouldn't count, raise `passVersion` in `store.go`.
+
+## Licence
+
+[MIT](LICENSE)

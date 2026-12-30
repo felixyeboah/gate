@@ -23,7 +23,7 @@ const heavyLoad = 0.3
 var listProcesses = func() string {
 	ctx, cancel := context.WithTimeout(context.Background(), loadEvery)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "ps", "-Axo", "pid=,ppid=,pgid=,pcpu=,comm=")
+	cmd := exec.CommandContext(ctx, "ps", "-A", "-o", "pid=,ppid=,pgid=,pcpu=,comm=")
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
 	if err != nil {

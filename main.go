@@ -9,19 +9,23 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 )
 
-const usage = `gate                 test the current commit, merged with its base
+const usage = `gate init            write a first gate.toml for this repo
+gate                 test the current commit, merged with its base
 gate pr              test, then push and open a PR (extra flags go to gh pr create)
 gate merge <number>  merge a PR, only if it passes with the latest base
 
 --base <branch>      use another base branch (gate, gate pr)
 --fresh              test again even if these files already passed
 --only <checks>      run just these, such as lint,test. Never counts as a pass (gate)
+--hook               also run gate before every git push from this clone (gate init)
+--version            print the version
 `
 
 func main() {
@@ -51,7 +55,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	command := ""
-	if len(args) > 0 && (args[0] == "pr" || args[0] == "merge") {
+	if len(args) > 0 && slices.Contains([]string{"init", "pr", "merge"}, args[0]) {
 		command, args = args[0], args[1:]
 	}
 	flags := flag.NewFlagSet("gate", flag.ContinueOnError)
@@ -59,6 +63,8 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	fresh := flags.Bool("fresh", false, "")
 	base := flags.String("base", "", "")
 	only := flags.String("only", "", "")
+	hook := flags.Bool("hook", false, "")
+	version := flags.Bool("version", false, "")
 	var number string
 	var createArgs []string
 	switch command {
@@ -79,6 +85,15 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if flags.NArg() > 0 {
 		return fmt.Errorf("don't know %q\n\n%s", flags.Arg(0), usage)
+	}
+	if *version {
+		if info, ok := debug.ReadBuildInfo(); ok {
+			fmt.Fprintln(stdout, info.Main.Version)
+		}
+		return nil
+	}
+	if command == "init" && (*fresh || *base != "" || *only != "") || command != "init" && *hook {
+		return errors.New("use: gate init [--hook]")
 	}
 	if command != "" && *only != "" {
 		return fmt.Errorf("gate %s needs every check, so it can't take --only", command)
@@ -104,6 +119,8 @@ func dispatch(ctx context.Context, args []string, stdout io.Writer) error {
 		g.only = strings.Split(*only, ",")
 	}
 	switch command {
+	case "init":
+		return g.initRepo(ctx, *hook)
 	case "pr":
 		return g.pr(ctx, *base, createArgs)
 	case "merge":

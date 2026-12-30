@@ -806,7 +806,7 @@ func TestOverloadLooksAtTheFailedCheck(t *testing.T) {
 // The same with real processes: a check's child counts as gate's even after its own parent ended.
 func TestOrphansOfACheckAreGatesOwn(t *testing.T) {
 	dir := t.TempDir()
-	const name = "gate-test-orphan"
+	const name = "gate-orphan"
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
